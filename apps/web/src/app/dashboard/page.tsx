@@ -45,8 +45,10 @@ function authHeaders() {
   };
 }
 
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "";
+
 async function fetchJson(path: string) {
-  const res = await fetch(path, { headers: authHeaders() });
+  const res = await fetch(`${API_URL}${path}`, { headers: authHeaders() });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }

@@ -7,8 +7,10 @@ export default function Settings() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
+  const API_URL = process.env.NEXT_PUBLIC_API_URL || "";
+
   useEffect(() => {
-    fetch("/api/settings", {
+    fetch(`${API_URL}/api/settings`, {
       headers: { Authorization: `Bearer ${localStorage.getItem("token") || ""}` },
     })
       .then((res) => res.json())
@@ -16,12 +18,12 @@ export default function Settings() {
         setSettings(data);
         setLoading(false);
       });
-  }, []);
+  }, [API_URL]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
-    await fetch("/api/settings", {
+    await fetch(`${API_URL}/api/settings`, {
       method: "PUT",
       headers: {
         "Content-Type": "application/json",
