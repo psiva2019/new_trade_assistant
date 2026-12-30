@@ -5,15 +5,12 @@ echo "========================================="
 echo "Binance Trader - VPS Deploy Script"
 echo "========================================="
 
-# ⚠️ SECURITY WARNING: Storing passwords in plain text is risky.
-# Better alternative: Set up SSH keys (ssh-keygen + ssh-copy-id) and remove this variable.
 VPS_USER="root"
 VPS_HOST="148.113.20.131"
 VPS_PORT="20067"
-VPS_PASSWORD="YOUR_VPS_ROOT_PASSWORD_HERE"   # <-- CHANGE THIS
 APP_DIR="/root/new_trade_assistant"
 
-SSH_CMD="sshpass -p \"$VPS_PASSWORD\" ssh -p \"$VPS_PORT\" \"$VPS_USER@$VPS_HOST\""
+SSH_CMD="ssh -i ~/.ssh/vps_key -p \"$VPS_PORT\" \"$VPS_USER@$VPS_HOST\""
 
 echo "[1/6] Pulling latest code from GitHub..."
 eval "$SSH_CMD \"cd $APP_DIR && git reset --hard origin/main && git pull origin main\""
