@@ -5,35 +5,39 @@ echo "========================================="
 echo "Binance Trader - VPS Deploy Script"
 echo "========================================="
 
+# ⚠️ SECURITY WARNING: Storing passwords in plain text is risky.
+# Better alternative: Set up SSH keys (ssh-keygen + ssh-copy-id) and remove this variable.
 VPS_USER="root"
 VPS_HOST="148.113.20.131"
 VPS_PORT="20067"
+VPS_PASSWORD="YOUR_VPS_ROOT_PASSWORD_HERE"   # <-- CHANGE THIS
 APP_DIR="/root/new_trade_assistant"
 
+SSH_CMD="sshpass -p \"$VPS_PASSWORD\" ssh -p \"$VPS_PORT\" \"$VPS_USER@$VPS_HOST\""
+
 echo "[1/6] Pulling latest code from GitHub..."
-ssh -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" "cd $APP_DIR && git pull origin main"
+eval "$SSH_CMD \"cd $APP_DIR && git reset --hard origin/main && git pull origin main\""
 
 echo "[2/6] Installing API dependencies..."
-ssh -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" "cd $APP_DIR/apps/api && npm install"
+eval "$SSH_CMD \"cd $APP_DIR/apps/api && npm install\""
 
 echo "[3/6] Building TypeScript..."
-ssh -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" "cd $APP_DIR/apps/api && npx tsc"
+eval "$SSH_CMD \"cd $APP_DIR/apps/api && npx tsc\""
 
 echo "[4/6] Running database migration..."
-ssh -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" "cd $APP_DIR/apps/api && export DATABASE_URL=postgresql://trader:trader@127.0.0.1:5432/trader && npx tsx scripts/migrate.ts"
+eval "$SSH_CMD \"cd $APP_DIR/apps/api && export DATABASE_URL=postgresql://trader:trader@127.0.0.1:5432/trader && npx tsx scripts/migrate.ts\""
 
 echo "[5/6] Installing Web dependencies..."
-ssh -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" "cd $APP_DIR/apps/web && npm install"
+eval "$SSH_CMD \"cd $APP_DIR/apps/web && npm install\""
 
 echo "[6/6] Building Next.js..."
-ssh -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" "cd $APP_DIR/apps/web && npm run build"
+eval "$SSH_CMD \"cd $APP_DIR/apps/web && npm run build\""
 
 echo "========================================="
 echo "Restarting services..."
 echo "========================================="
 
-# Kill existing processes and restart
-ssh -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" "
+eval "$SSH_CMD \"
   pkill -f 'node dist/index.js' || true
   pkill -f 'next start' || true
   sleep 2
@@ -46,7 +50,7 @@ ssh -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" "
   echo 'Web health:'
   curl -s http://localhost:3001/
   echo ''
-"
+\""
 
 echo "========================================="
 echo "Deploy complete!"
