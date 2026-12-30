@@ -1,6 +1,11 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { ArrowRight, LogOut, BarChart3, Settings as SettingsIcon, ShieldAlert, RefreshCw } from "lucide-react";
+import { apiGet, apiPost, getToken, removeToken } from "@/lib/api";
+import { GlossyCard } from "@/components/GlossyCard";
+import { GlossyButton } from "@/components/GlossyButton";
+import { useAuth } from "@/context/AuthContext";
 
 interface Decision {
   id: string;
@@ -39,38 +44,56 @@ interface Report {
   createdAt: string;
 }
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "https://h7nda-3000.aiccloud.online";
+const TABS = [
+  { key: "dashboard", label: "Dashboard", icon: BarChart3 },
+  { key: "settings", label: "Settings", icon: SettingsIcon },
+  { key: "agents", label: "Agents", icon: ShieldAlert },
+];
 
-function authHeaders() {
-  return {
-    Authorization: `Bearer ${localStorage.getItem("token") || ""}`,
-  };
+const pnlColor = (v: number) => (v >= 0 ? "text-emerald-600" : "text-rose-600");
+const sideColor = (s: string) => (s === "BUY" ? "text-emerald-600" : s === "SELL" ? "text-rose-600" : "text-gray-600");
+const statusColor = (s: string) => (s === "open" ? "text-emerald-600" : "text-gray-600");
+
+function SummaryCard({ title, value, sub, icon: Icon, color }: { title: string; value: React.ReactNode; sub?: string; icon: any; color: string }) {
+  return (
+    <GlossyCard className="p-5">
+      <div className="flex items-center justify-between">
+        <div>
+          <p className="text-xs font-medium text-gray-500 uppercase tracking-wider">{title}</p>
+          <div className="text-2xl font-bold text-gray-800 mt-1">{value}</div>
+          {sub && <p className="text-xs text-gray-400 mt-1">{sub}</p>}
+        </div>
+        <div className="w-10 h-10 rounded-2xl flex items-center justify-center text-white shadow-sm" style={{ background: color }}>
+          <Icon className="w-5 h-5" />
+        </div>
+      </div>
+    </GlossyCard>
+  );
 }
 
-async function fetchJson(path: string) {
-  const res = await fetch(`${API_URL}${path}`, { headers: authHeaders() });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
-}
-
-export default function Dashboard() {
+export default function DashboardPage() {
+  const { user, signOut } = useAuth();
+  const [activeTab, setActiveTab] = useState("dashboard");
   const [decisions, setDecisions] = useState<Decision[]>([]);
   const [positions, setPositions] = useState<Position[]>([]);
   const [reports, setReports] = useState<Report[]>([]);
+  const [agentPerf, setAgentPerf] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const load = async () => {
     try {
       setLoading(true);
-      const [d, p, r] = await Promise.all([
-        fetchJson("/api/decisions?limit=50"),
-        fetchJson("/api/positions?limit=50"),
-        fetchJson("/api/reports?limit=20"),
+      const [d, p, r, a] = await Promise.all([
+        apiGet("/api/decisions?limit=50"),
+        apiGet("/api/positions?limit=50"),
+        apiGet("/api/reports?limit=20"),
+        apiGet("/api/agents/performance"),
       ]);
       setDecisions(d.decisions || []);
       setPositions(p.positions || []);
       setReports(r.reports || []);
+      setAgentPerf(a.ok ? a : null);
     } catch (err: any) {
       setError(err?.message ?? "Failed to load dashboard");
     } finally {
@@ -82,176 +105,428 @@ export default function Dashboard() {
     load();
   }, []);
 
-  const pnlColor = (v: number) => (v >= 0 ? "text-green-600" : "text-red-600");
-  const sideColor = (s: string) => (s === "BUY" ? "text-green-600" : s === "SELL" ? "text-red-600" : "text-gray-600");
-  const statusColor = (s: string) => (s === "open" ? "text-green-600" : "text-gray-600");
-
   const totalPnl = reports.reduce((a, b) => a + b.pnl4h, 0);
 
+  const handleSignOut = () => {
+    signOut();
+    removeToken();
+    window.location.assign("/");
+  };
+
   return (
-    <section className="min-h-screen bg-gray-50 py-6">
-      <div className="max-w-7xl mx-auto px-4">
-        <div className="flex items-center justify-between mb-6">
-          <div>
-            <h1 className="text-2xl font-bold text-gray-800">Dashboard</h1>
-            <p className="text-gray-600 text-sm">Binance Multi-Agent Trading Platform</p>
+    <div className="min-h-screen bg-gradient-to-b from-slate-50 via-indigo-50 to-blue-50">
+      {/* Top nav */}
+      <header className="sticky top-0 z-20 bg-white/60 backdrop-blur-md border-b border-white/60">
+        <div className="max-w-7xl mx-auto px-4 py-3 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white shadow-sm">
+              <BarChart3 className="w-5 h-5" />
+            </div>
+            <span className="font-bold text-xl text-gray-800 tracking-tight">Binance Trader</span>
           </div>
-          <button
-            onClick={load}
-            className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition flex items-center gap-2"
-          >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-            </svg>
-            Refresh
-          </button>
+          <div className="flex items-center gap-3">
+            <span className="text-sm text-gray-600 hidden md:inline">{user?.email}</span>
+            <GlossyButton variant="ghost" onClick={handleSignOut}>
+              <LogOut className="w-4 h-4 mr-2" /> Sign out
+            </GlossyButton>
+          </div>
+        </div>
+      </header>
+
+      <div className="max-w-7xl mx-auto px-4 py-8">
+        {/* Tabs */}
+        <div className="flex gap-1 mb-8">
+          {TABS.map((t) => {
+            const Icon = t.icon;
+            const active = activeTab === t.key;
+            return (
+              <GlossyButton
+                key={t.key}
+                variant={active ? "primary" : "ghost"}
+                onClick={() => setActiveTab(t.key)}
+                className="flex items-center gap-2 px-4 py-2.5 text-sm font-medium"
+              >
+                <Icon className="w-4 h-4" />
+                <span className={active ? "font-semibold" : ""}>{t.label}</span>
+              </GlossyButton>
+            );
+          })}
         </div>
 
         {error && (
-          <div className="bg-red-50 border border-red-200 rounded-lg p-4 mb-6 text-red-700 text-sm flex items-center gap-2">
-            <span>⚠️</span>
-            {error}
-            <button onClick={load} className="ml-2 underline text-blue-600">Retry</button>
+          <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 mb-6 text-rose-700 text-sm flex items-center gap-2">
+            <span>⚠️</span> {error}
+            <button onClick={load} className="ml-auto underline text-blue-600">Retry</button>
           </div>
         )}
 
-        {/* Summary cards */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-          <div className="bg-white rounded-2xl shadow-sm p-6 border border-gray-100">
-            <div className="text-xs font-medium text-gray-500 uppercase tracking-wider">Open Positions</div>
-            <div className="text-3xl font-bold text-gray-800 mt-2">{positions.length}</div>
-          </div>
-          <div className="bg-white rounded-2xl shadow-sm p-6 border border-gray-100">
-            <div className="text-xs font-medium text-gray-500 uppercase tracking-wider">Total PnL (4h)</div>
-            <div className={`text-3xl font-bold ${pnlColor(totalPnl)} mt-2`}>{totalPnl.toFixed(2)} USDT</div>
-          </div>
-          <div className="bg-white rounded-2xl shadow-sm p-6 border border-gray-100">
-            <div className="text-xs font-medium text-gray-500 uppercase tracking-wider">Decisions (24h)</div>
-            <div className="text-3xl font-bold text-gray-800 mt-2">{decisions.length}</div>
-          </div>
-          <div className="bg-white rounded-2xl shadow-sm p-6 border border-gray-100">
-            <div className="text-xs font-medium text-gray-500 uppercase tracking-wider">Latest Balance</div>
-            <div className="text-3xl font-bold text-gray-800 mt-2">{reports[0]?.balance?.toFixed(2) ?? "—"} USDT</div>
-          </div>
-        </div>
+        {activeTab === "dashboard" && (
+          <DashboardContent
+            decisions={decisions}
+            positions={positions}
+            reports={reports}
+            totalPnl={totalPnl}
+            loading={loading}
+            onRefresh={load}
+          />
+        )}
 
-        {/* Positions */}
-        <div className="mb-6">
-          <h2 className="text-lg font-bold text-gray-800 mb-3">Positions</h2>
-          <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
-            {positions.length === 0 ? (
-              <div className="p-8 text-center text-gray-500">
-                <p className="text-sm">No open positions</p>
-              </div>
-            ) : (
-              <table className="w-full text-left">
-                <thead>
-                  <tr className="bg-gray-50 border-b border-gray-100">
-                    <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Symbol</th>
-                    <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Side</th>
-                    <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Entry</th>
-                    <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Qty</th>
-                    <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">SL</th>
-                    <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">TP</th>
-                    <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Status</th>
-                    <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">PnL</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {positions.map((p) => (
-                    <tr key={p.id} className="border-b border-gray-50/50 hover:bg-gray-50">
-                      <td className="px-4 py-3 font-medium text-gray-800">{p.symbol}</td>
-                      <td className="px-4 py-3 text-sm font-medium {sideColor(p.side)}">{p.side}</td>
-                      <td className="px-4 py-3 text-sm text-gray-700">{p.entryPrice.toFixed(2)}</td>
-                      <td className="px-4 py-3 text-sm text-gray-700">{p.quantity.toFixed(6)}</td>
-                      <td className="px-4 py-3 text-sm text-gray-700">{p.slPrice !== null ? p.slPrice.toFixed(2) : "—"}</td>
-                      <td className="px-4 py-3 text-sm text-gray-700">{p.tpPrice !== null ? p.tpPrice.toFixed(2) : "—"}</td>
-                      <td className="px-4 py-3 text-sm font-medium {statusColor(p.status)}">{p.status}</td>
-                      <td className={`px-4 py-3 text-sm font-semibold ${pnlColor(p.pnl)}`}>{p.pnl.toFixed(2)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
-        </div>
+        {activeTab === "settings" && <SettingsTab onRefresh={load} />}
 
-        {/* Decision traces */}
-        <div className="mb-6">
-          <h2 className="text-lg font-bold text-gray-800 mb-3">Recent Decisions</h2>
-          <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
-            {decisions.length === 0 ? (
-              <div className="p-8 text-center text-gray-500">
-                <p className="text-sm">No decisions yet</p>
-              </div>
-            ) : (
-              <table className="w-full text-left">
-                <thead>
-                  <tr className="bg-gray-50 border-b border-gray-100">
-                    <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Symbol</th>
-                    <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Agent</th>
-                    <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Side</th>
-                    <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Conf.</th>
-                    <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Executed</th>
-                    <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Reasoning</th>
-                    <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Time</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {decisions.map((d) => (
-                    <tr key={d.id} className="border-b border-gray-50/50 hover:bg-gray-50">
-                      <td className="px-4 py-3 font-medium text-gray-800">{d.symbol}</td>
-                      <td className="px-4 py-3 text-sm text-gray-700">{d.agent}</td>
-                      <td className="px-4 py-3 text-sm font-medium {sideColor(d.side)}">{d.side}</td>
-                      <td className="px-4 py-3 text-sm text-gray-700">{d.confidence.toFixed(2)}</td>
-                      <td className="px-4 py-3 text-sm">{d.executed ? "✅" : "—"}</td>
-                      <td className="px-4 py-3 text-sm text-gray-600 max-w-[400px] truncate">{d.reasoning}</td>
-                      <td className="px-4 py-3 text-xs text-gray-500">{new Date(d.createdAt).toLocaleString()}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
-        </div>
-
-        {/* Reports */}
-        <div>
-          <h2 className="text-lg font-bold text-gray-800 mb-3">4h Reports</h2>
-          <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
-            {reports.length === 0 ? (
-              <div className="p-8 text-center text-gray-500">
-                <p className="text-sm">No reports yet</p>
-              </div>
-            ) : (
-              <table className="w-full text-left">
-                <thead>
-                  <tr className="bg-gray-50 border-b border-gray-100">
-                    <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Period</th>
-                    <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Balance</th>
-                    <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">PnL 4h</th>
-                    <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Open Pos.</th>
-                    <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Watchlist</th>
-                    <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Generated</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {reports.map((r) => (
-                    <tr key={r.id} className="border-b border-gray-50/50 hover:bg-gray-50">
-                      <td className="px-4 py-3 font-medium text-gray-800">{new Date(r.periodStart).toLocaleDateString()}</td>
-                      <td className="px-4 py-3 text-sm text-gray-700">{r.balance.toFixed(2)} USDT</td>
-                      <td className={`px-4 py-3 text-sm font-semibold ${pnlColor(r.pnl4h)}`}>{r.pnl4h.toFixed(2)}</td>
-                      <td className="px-4 py-3 text-sm text-gray-700">{r.openPositions}</td>
-                      <td className="px-4 py-3 text-sm text-gray-600">{r.watchlist.join(", ")}</td>
-                      <td className="px-4 py-3 text-xs text-gray-500">{new Date(r.createdAt).toLocaleString()}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
-        </div>
+        {activeTab === "agents" && <AgentsTab agentPerf={agentPerf} loading={loading} onRefresh={load} />}
       </div>
-    </section>
+    </div>
   );
 }
+
+function DashboardContent({
+  decisions,
+  positions,
+  reports,
+  totalPnl,
+  loading,
+  onRefresh,
+}: {
+  decisions: Decision[];
+  positions: Position[];
+  reports: Report[];
+  totalPnl: number;
+  loading: boolean;
+  onRefresh: () => void;
+}) {
+  if (loading) {
+    return (
+      <div className="flex flex-col items-center justify-center py-20 animate-pulse">
+        <div className="w-16 h-16 rounded-full bg-blue-200 mb-4" />
+        <p className="text-gray-600">Loading your dashboard...</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-8">
+      {/* Summary cards */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+        <SummaryCard title="Open Positions" value={positions.length} icon={BarChart3} color="bg-blue-500" />
+        <SummaryCard title="Total PnL (4h)" value={`${totalPnl.toFixed(2)} USDT`} sub={totalPnl >= 0 ? "Profit" : "Loss"} icon={BarChart3} color={totalPnl >= 0 ? "bg-emerald-500" : "bg-rose-500"} />
+        <SummaryCard title="Decisions (24h)" value={decisions.length} icon={ShieldAlert} color="bg-indigo-500" />
+        <SummaryCard title="Latest Balance" value={reports[0]?.balance?.toFixed(2) ?? "—"} sub="USDT" icon={BarChart3} color="bg-purple-500" />
+      </div>
+
+      {/* Positions */}
+      <div className="bg-white/60 backdrop-blur-xl rounded-3xl border border-white/60 shadow-sm overflow-hidden">
+        <div className="p-6 border-b border-white/60 flex items-center justify-between">
+          <h2 className="text-lg font-bold text-gray-800">Positions</h2>
+          <GlossyButton variant="ghost" onClick={onRefresh}>
+            <RefreshCw className="w-4 h-4 mr-2" /> Refresh
+          </GlossyButton>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left">
+            <thead>
+              <tr className="bg-gray-50/50 border-b border-gray-100/50">
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Symbol</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Side</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Entry</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Qty</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">SL</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">TP</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Status</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">PnL</th>
+              </tr>
+            </thead>
+            <tbody>
+              {positions.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="p-8 text-center text-gray-500">No open positions</td>
+                </tr>
+              ) : (
+                positions.map((p) => (
+                  <tr key={p.id} className="border-b border-gray-100/50 hover:bg-gray-50/50">
+                    <td className="px-4 py-3 font-medium text-gray-800">{p.symbol}</td>
+                    <td className="px-4 py-3 text-sm font-medium {sideColor(p.side)}">{p.side}</td>
+                    <td className="px-4 py-3 text-sm text-gray-700">{p.entryPrice.toFixed(2)}</td>
+                    <td className="px-4 py-3 text-sm text-gray-700">{p.quantity.toFixed(6)}</td>
+                    <td className="px-4 py-3 text-sm text-gray-700">{p.slPrice !== null ? p.slPrice.toFixed(2) : "—"}</td>
+                    <td className="px-4 py-3 text-sm text-gray-700">{p.tpPrice !== null ? p.tpPrice.toFixed(2) : "—"}</td>
+                    <td className="px-4 py-3 text-sm font-medium {statusColor(p.status)}">{p.status}</td>
+                    <td className={`px-4 py-3 text-sm font-semibold ${pnlColor(p.pnl)}`}>{p.pnl.toFixed(2)}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Recent decisions */}
+      <div className="bg-white/60 backdrop-blur-xl rounded-3xl border border-white/60 shadow-sm overflow-hidden">
+        <div className="p-6 border-b border-white/60">
+          <h2 className="text-lg font-bold text-gray-800">Recent Decisions</h2>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left">
+            <thead>
+              <tr className="bg-gray-50/50 border-b border-gray-100/50">
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Symbol</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Agent</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Side</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Conf.</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Executed</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Reasoning</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Time</th>
+              </tr>
+            </thead>
+            <tbody>
+              {decisions.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="p-8 text-center text-gray-500">No decisions yet</td>
+                </tr>
+              ) : (
+                decisions.map((d) => (
+                  <tr key={d.id} className="border-b border-gray-100/50 hover:bg-gray-50/50">
+                    <td className="px-4 py-3 font-medium text-gray-800">{d.symbol}</td>
+                    <td className="px-4 py-3 text-sm text-gray-700">{d.agent}</td>
+                    <td className="px-4 py-3 text-sm font-medium {sideColor(d.side)}">{d.side}</td>
+                    <td className="px-4 py-3 text-sm text-gray-700">{d.confidence.toFixed(2)}</td>
+                    <td className="px-4 py-3 text-sm">{d.executed ? "✅" : "—"}</td>
+                    <td className="px-4 py-3 text-sm text-gray-600 max-w-[400px] truncate">{d.reasoning}</td>
+                    <td className="px-4 py-3 text-xs text-gray-500">{new Date(d.createdAt).toLocaleString()}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Reports */}
+      <div className="bg-white/60 backdrop-blur-xl rounded-3xl border border-white/60 shadow-sm overflow-hidden">
+        <div className="p-6 border-b border-white/60">
+          <h2 className="text-lg font-bold text-gray-800">4h Reports</h2>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left">
+            <thead>
+              <tr className="bg-gray-50/50 border-b border-gray-100/50">
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Period</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Balance</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">PnL 4h</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Open Pos.</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Watchlist</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Generated</th>
+              </tr>
+            </thead>
+            <tbody>
+              {reports.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="p-8 text-center text-gray-500">No reports yet</td>
+                </tr>
+              ) : (
+                reports.map((r) => (
+                  <tr key={r.id} className="border-b border-gray-100/50 hover:bg-gray-50/50">
+                    <td className="px-4 py-3 font-medium text-gray-800">{new Date(r.periodStart).toLocaleDateString()}</td>
+                    <td className="px-4 py-3 text-sm text-gray-700">{r.balance.toFixed(2)} USDT</td>
+                    <td className={`px-4 py-3 text-sm font-semibold ${pnlColor(r.pnl4h)}`}>{r.pnl4h.toFixed(2)}</td>
+                    <td className="px-4 py-3 text-sm text-gray-700">{r.openPositions}</td>
+                    <td className="px-4 py-3 text-sm text-gray-600">{r.watchlist.join(", ")}</td>
+                    <td className="px-4 py-3 text-xs text-gray-500">{new Date(r.createdAt).toLocaleString()}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SettingsTab({ onRefresh }: { onRefresh: () => void }) {
+  return (
+    <div className="max-w-2xl mx-auto space-y-6">
+      <div className="bg-white/60 backdrop-blur-xl rounded-3xl border border-white/60 shadow-sm p-8">
+        <h2 className="text-lg font-bold text-gray-800 mb-6">Settings</h2>
+        <p className="text-sm text-gray-500 mb-6">
+          Configure your Binance API keys and risk parameters. These are encrypted and tied to your Google account.
+        </p>
+        <div className="text-center py-8">
+          <p className="text-gray-500">Settings form coming soon — connect your Binance API keys here.</p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AgentsTab({ agentPerf, loading, onRefresh }: { agentPerf: any; loading: boolean; onRefresh: () => void }) {
+  if (loading) {
+    return (
+      <div className="flex flex-col items-center justify-center py-20 animate-pulse">
+        <div className="w-16 h-16 rounded-full bg-blue-200 mb-4" />
+        <p className="text-gray-600">Loading agent performance...</p>
+      </div>
+    );
+  }
+
+  const byAgent = agentPerf?.byAgent || {};
+  const timeline = agentPerf?.timeline || [];
+  const agents = Object.entries(byAgent).map(([name, data]: [string, any]) => ({
+    name,
+    ...data,
+  }));
+
+  return (
+    <div className="space-y-8">
+      <div className="bg-white/60 backdrop-blur-xl rounded-3xl border border-white/60 shadow-sm p-6">
+        <h2 className="text-lg font-bold text-gray-800 mb-6">Agent Performance</h2>
+        <p className="text-sm text-gray-500 mb-6">
+          See how the super agent and each sub-agent (TA, sentiment, execution, reporter) have functioned.
+        </p>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {agents.length === 0 ? (
+            <div className="col-span-3 p-8 text-center text-gray-500">No agent activity yet. Run an analysis from the dashboard.</div>
+          ) : (
+            agents.map((a) => (
+              <GlossyCard key={a.name} className="p-5">
+                <div className="flex items-center justify-between mb-4">
+                  <span className="font-bold text-gray-800 capitalize">{a.name}</span>
+                  <span className={`text-xs font-bold px-2 py-1 rounded-full ${a.total > 0 ? "bg-blue-100 text-blue-700" : "bg-gray-100 text-gray-500"}`}>
+                    {a.total} decisions
+                  </span>
+                </div>
+                <div className="space-y-3 text-sm">
+                  <div className="flex justify-between">
+                    <span className="text-gray-500">Executed</span>
+                    <span className="font-medium text-gray-800">{a.executed}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-gray-500">Avg confidence</span>
+                    <span className="font-medium text-gray-800">{(a.avgConf * 100).toFixed(1)}%</span>
+                  </div>
+                  <div className="w-full bg-gray-100 rounded-full h-2 mt-2">
+                    <div
+                      className="bg-blue-500 h-2 rounded-full transition-all duration-500"
+                      style={{ width: `${Math.min((a.avgConf || 0) * 100, 100)}%` }}
+                    />
+                  </div>
+                </div>
+              </GlossyCard>
+            ))
+          )}
+        </div>
+      </div>
+
+      {/* Graph: confidence over time */}
+      <div className="bg-white/60 backdrop-blur-xl rounded-3xl border border-white/60 shadow-sm p-6">
+        <h3 className="text-base font-bold text-gray-800 mb-4">Decision Confidence Over Time</h3>
+        <div className="h-64 w-full">
+          <ConfidenceGraph timeline={timeline} />
+        </div>
+      </div>
+
+      {/* Timeline table */}
+      <div className="bg-white/60 backdrop-blur-xl rounded-3xl border border-white/60 shadow-sm overflow-hidden">
+        <div className="p-6 border-b border-white/60 flex items-center justify-between">
+          <h3 className="text-base font-bold text-gray-800">Decision Timeline</h3>
+          <GlossyButton variant="ghost" onClick={onRefresh}>
+            <RefreshCw className="w-4 h-4 mr-2" /> Refresh
+          </GlossyButton>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left">
+            <thead>
+              <tr className="bg-gray-50/50 border-b border-gray-100/50">
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Time</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Agent</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Symbol</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Side</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Confidence</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Executed</th>
+              </tr>
+            </thead>
+            <tbody>
+              {timeline.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="p-8 text-center text-gray-500">No decisions yet</td>
+                </tr>
+              ) : (
+                timeline.slice(0, 50).map((t: any) => (
+                  <tr key={`${t.createdAt}-${t.agent}`} className="border-b border-gray-100/50 hover:bg-gray-50/50">
+                    <td className="px-4 py-3 text-sm text-gray-700">{new Date(t.createdAt).toLocaleString()}</td>
+                    <td className="px-4 py-3 text-sm font-medium text-gray-800 capitalize">{t.agent}</td>
+                    <td className="px-4 py-3 text-sm text-gray-700">{t.symbol}</td>
+                    <td className="px-4 py-3 text-sm font-medium {sideColor(t.side)}">{t.side}</td>
+                    <td className="px-4 py-3 text-sm text-gray-700">{(t.confidence * 100).toFixed(1)}%</td>
+                    <td className="px-4 py-3 text-sm">{t.executed ? "✅" : "—"}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ConfidenceGraph({ timeline }: { timeline: any[] }) {
+  // Group by day, average confidence
+  const data = timeline
+    .slice()
+    .reverse()
+    .slice(0, 20)
+    .map((t) => ({
+      name: new Date(t.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric" }),
+      confidence: Math.round((t.confidence || 0) * 100),
+    }));
+
+  return (
+    <div className="w-full h-full">
+      <LineChart data={data} />
+    </div>
+  );
+}
+
+function LineChart({ data }: { data: { name: string; confidence: number }[] }) {
+  // Simple SVG line chart (no external chart lib needed)
+  if (data.length === 0) return <div className="h-full flex items-center justify-center text-gray-400 text-sm">No data</div>;
+
+  const height = 260;
+  const padding = 40;
+  const confidences = data.map((d) => d.confidence);
+  const maxConf = Math.max(...confidences, 80);
+  const minConf = Math.min(...confidences, 0);
+
+  const points = data.map((d, i) => {
+    const x = padding + (i / Math.max(data.length - 1, 1)) * (300 - 2 * padding);
+    const y = height - padding - ((d.confidence - minConf) / Math.max(maxConf - minConf, 1)) * (height - 2 * padding);
+    return `${x},${y}`;
+  }).join(" ");
+
+  return (
+    <svg viewBox={`0 0 340 ${height}`} className="w-full max-w-md mx-auto" preserveAspectRatio="none">
+      <defs>
+        <linearGradient id="grad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#3b82f6" stopOpacity="0.6" />
+          <stop offset="100%" stopColor="#3b82f6" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <polyline points={points} fill="none" stroke="url(#grad)" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+      <polyline points={points} fill="none" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      {data.map((d, i) => (
+        <circle
+          key={i}
+          cx={padding + (i / Math.max(data.length - 1, 1)) * (300 - 2 * padding)}
+          cy={height - padding - ((d.confidence - minConf) / Math.max(maxConf - minConf, 1)) * (height - 2 * padding)}
+          r={3.5}
+          fill="#3b82f6"
+          stroke="white"
+          strokeWidth="2"
+        />
+      ))}
+      <text x="20" y={height - 10} fill="#94a3b8" fontSize="11">{minConf}%</text>
+      <text x="20" y={padding - 10} fill="#94a3b8" fontSize="11">{maxConf}%</text>
+    </svg>
+  );
+}
+
