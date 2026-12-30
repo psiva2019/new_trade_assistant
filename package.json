@@ -2,11 +2,11 @@
   "name": "binance-trader",
   "private": true,
   "workspaces": [
-    "apps/*",
-    "packages/*"
+    "apps/api",
+    "packages/shared"
   ],
   "scripts": {
-    "prebuild": "rm -rf apps/web/.next apps/api/dist apps/api/.next apps/mobile/.expo",
+    "prebuild": "rm -rf apps/api/dist",
     "build": "cd apps/api && ../../node_modules/.bin/tsc",
     "start": "cd apps/api && node dist/index.js"
   },
