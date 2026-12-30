@@ -1,0 +1,81 @@
+import { env } from "../config/env";
+import { query } from "../db/client";
+import { decrypt } from "../lib/encryption";
+import { BinanceClient } from "../binance/client";
+
+export interface AiConfig {
+  baseUrl?: string;
+  model: string;
+  apiKey?: string;
+  temperature: number;
+}
+
+export interface RiskConfig {
+  maxAllocationPct: number;
+  maxOpenPositions: number;
+  maxLeverage: number;
+  dailyDrawdownKillPct: number;
+  slPct: number;
+  tpPct: number;
+}
+
+export interface AgentContext {
+  userId: string;
+  testnet: boolean;
+  binanceMode: "SPOT" | "FUTURES" | "BOTH";
+  paused: boolean;
+  binance: BinanceClient;
+  ai: AiConfig;
+  risk: RiskConfig;
+}
+
+export function decryptOrUndefined(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length === 0) return undefined;
+  try {
+    return decrypt(value);
+  } catch {
+    return undefined;
+  }
+}
+
+function num(value: unknown, fallback: number): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+export async function loadAgentContext(userId: string): Promise<AgentContext> {
+  const rows = (await query("SELECT * FROM user_settings WHERE user_id = $1", [userId])) as any[];
+  if (rows.length === 0) throw new Error(`No settings configured for user ${userId}`);
+  const s = rows[0];
+
+  const apiKey = decryptOrUndefined(s.binance_api_key_enc);
+  const apiSecret = decryptOrUndefined(s.binance_api_secret_enc);
+  if (!apiKey || !apiSecret) {
+    throw new Error("Binance API credentials missing or cannot be decrypted");
+  }
+
+  const testnet = s.testnet !== false;
+  const aiApiKey = decryptOrUndefined(s.ai_api_key_enc) || env.AI_API_KEY;
+
+  return {
+    userId,
+    testnet,
+    binanceMode: (s.binance_mode as AgentContext["binanceMode"]) || "SPOT",
+    paused: Boolean(s.paused),
+    binance: new BinanceClient(apiKey, apiSecret, testnet),
+    ai: {
+      baseUrl: s.ai_base_url || env.AI_BASE_URL,
+      model: s.ai_model || env.AI_MODEL || "gpt-4o-mini",
+      apiKey: aiApiKey,
+      temperature: num(s.ai_temperature, parseFloat(env.AI_TEMPERATURE)),
+    },
+    risk: {
+      maxAllocationPct: num(s.risk_max_allocation_pct, 10),
+      maxOpenPositions: num(s.risk_max_open_positions, 5),
+      maxLeverage: num(s.risk_max_leverage, 5),
+      dailyDrawdownKillPct: num(s.risk_daily_drawdown_kill_pct, 5),
+      slPct: num(s.risk_sl_pct, 2),
+      tpPct: num(s.risk_tp_pct, 4),
+    },
+  };
+}

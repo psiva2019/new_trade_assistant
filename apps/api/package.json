@@ -1,0 +1,33 @@
+{
+  "name": "@binance-trader/api",
+  "version": "0.1.0",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc",
+    "db:generate": "drizzle-kit generate",
+    "db:push": "drizzle-kit push",
+    "test:binance": "tsx scripts/test-binance.ts"
+  },
+  "dependencies": {
+    "@binance-trader/shared": "workspace:*",
+    "@fastify/websocket": "^8.0.0",
+    "bullmq": "^5.0.0",
+    "drizzle-orm": "^0.31.0",
+    "fastify": "^4.28.0",
+    "fastify-plugin": "^6.0.1",
+    "ioredis": "^5.4.0",
+    "jsonwebtoken": "^9.0.2",
+    "openai": "^4.0.0",
+    "pg": "^8.11.0",
+    "technicalindicators": "^3.1.0",
+    "zod": "^3.23.0"
+  },
+  "devDependencies": {
+    "@types/jsonwebtoken": "^9.0.6",
+    "@types/node": "^20.0.0",
+    "@types/pg": "^8.11.0",
+    "drizzle-kit": "^0.22.0",
+    "tsx": "^4.0.0",
+    "typescript": "^5.0.0"
+  }
+}

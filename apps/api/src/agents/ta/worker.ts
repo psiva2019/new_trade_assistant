@@ -1,0 +1,97 @@
+import { Worker, Job } from "bullmq";
+import TI from "technicalindicators";
+const technicalindicators = TI as any;
+import { query } from "../../db/client";
+import { loadAgentContext } from "../context";
+import { aiVote, hold, AgentVote } from "../ai";
+import { getWorkerConnection } from "../../bull/queues";
+
+interface TaJobData {
+  userId: string;
+  symbol: string;
+  interval?: string;
+}
+
+interface TaResult extends AgentVote {
+  agent: "ta";
+}
+
+async function runTa(job: Job<TaJobData>): Promise<TaResult> {
+  const { userId, symbol, interval = "1h" } = job.data;
+  const ctx = await loadAgentContext(userId);
+  let vote: AgentVote;
+
+  try {
+    // Raw kline arrays: [openTime, open, high, low, close, volume, closeTime, ...]
+    const raw = await ctx.binance.klines(symbol, interval, 100);
+    if (!Array.isArray(raw) || raw.length < 35) {
+      vote = hold(`Insufficient kline data for ${symbol} (${Array.isArray(raw) ? raw.length : 0} candles) — HOLD`);
+    } else {
+      const closes = raw.map((k) => parseFloat(String(k[4])));
+      const highs = raw.map((k) => parseFloat(String(k[2])));
+      const lows = raw.map((k) => parseFloat(String(k[3])));
+      const volumes = raw.map((k) => parseFloat(String(k[5])));
+
+      const rsiArr = technicalindicators.RSI({ period: 14, values: closes }) as number[];
+      const macdArr = technicalindicators.MACD({
+        values: closes,
+        fastPeriod: 12,
+        slowPeriod: 26,
+        signalPeriod: 9,
+      }) as any[];
+      const bbArr = technicalindicators.BollingerBands({
+        period: 20,
+        values: closes,
+        stdDev: 2,
+      }) as any[];
+      const ema20Arr = technicalindicators.EMA({ period: 20, values: closes }) as number[];
+      const ema50Arr = technicalindicators.EMA({ period: 50, values: closes }) as number[];
+
+      const price = closes[closes.length - 1];
+      const rsi = rsiArr[rsiArr.length - 1];
+      const macd = macdArr[macdArr.length - 1];
+      const bb = bbArr[bbArr.length - 1];
+      const ema20 = ema20Arr[ema20Arr.length - 1];
+      const ema50 = ema50Arr[ema50Arr.length - 1];
+
+      const fmt = (n: unknown) => (typeof n === "number" && Number.isFinite(n) ? n.toFixed(4) : "n/a");
+      const recentCloses = closes.slice(-5).map((c) => c.toFixed(2)).join(", ");
+      const recentVolumes = volumes.slice(-5).map((v) => v.toFixed(2)).join(", ");
+
+      const prompt = [
+        `Technical analysis request for ${symbol} on ${interval} candles.`,
+        `Last price: ${price}`,
+        `RSI(14): ${fmt(rsi)}`,
+        `MACD: line=${fmt(macd?.MACD)} signal=${fmt(macd?.signal)} histogram=${fmt(macd?.histogram)}`,
+        `Bollinger(20,2): upper=${fmt(bb?.upper)} middle=${fmt(bb?.middle)} lower=${fmt(bb?.lower)}`,
+        `EMA20: ${fmt(ema20)} EMA50: ${fmt(ema50)}`,
+        `Last 5 closes: ${recentCloses}`,
+        `Last 5 volumes: ${recentVolumes}`,
+        `High(highs last 20): ${fmt(Math.max(...highs.slice(-20)))} Low(lows last 20): ${fmt(Math.min(...lows.slice(-20)))}`,
+        `Give a BUY/SELL/HOLD vote with confidence 0-1 and concise reasoning.`,
+      ].join("\n");
+
+      vote = await aiVote(ctx.ai, prompt, { defaultReason: "TA agent" });
+    }
+  } catch (err: any) {
+    vote = hold(`Market data unavailable (${err?.message ?? "error"}) — HOLD`);
+  }
+
+  await query(
+    "INSERT INTO decision_traces (user_id, symbol, side, agent, confidence, reasoning) VALUES ($1, $2, $3, $4, $5, $6)",
+    [userId, symbol, vote.side, "ta", vote.confidence, vote.reasoning]
+  );
+
+  return { ...vote, agent: "ta" };
+}
+
+const worker = new Worker<TaJobData, TaResult>("ta-agent", runTa, {
+  connection: getWorkerConnection(),
+  concurrency: 2,
+});
+
+worker.on("failed", (job, err) => {
+  console.error(`[ta-agent] job ${job?.id} failed:`, err.message);
+});
+
+export { worker };

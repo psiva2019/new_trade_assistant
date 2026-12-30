@@ -1,0 +1,11 @@
+{
+  "expo": {
+    "name": "binance-trader",
+    "slug": "binance-trader",
+    "version": "1.0.0",
+    "plugins": [
+      "expo-notifications",
+      "expo-local-authentication"
+    ]
+  }
+}
