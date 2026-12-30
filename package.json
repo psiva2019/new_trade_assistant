@@ -6,13 +6,10 @@
     "packages/*"
   ],
   "scripts": {
-    "dev": "turbo run dev",
     "prebuild": "rm -rf apps/web/.next apps/api/dist apps/api/.next apps/mobile/.expo",
-    "build": "cd apps/api && ../../node_modules/.bin/tsc && cd ../web && npm run build",
-    "db:generate": "turbo run db:generate",
-    "db:push": "turbo run db:push"
+    "build": "cd apps/api && ../../node_modules/.bin/tsc && cd ../web && npm run build"
   },
-  "devDependencies": {
-    "turbo": "^2.0.0"
+  "dependencies": {
+    "typescript": "^5.0.0"
   }
 }
