@@ -31,23 +31,34 @@ echo "[6/6] Building Next.js..."
 eval "$SSH_CMD \"cd $APP_DIR/apps/web && npm run build\""
 
 echo "========================================="
-echo "Restarting services..."
+echo "Setting web .env and restarting services..."
 echo "========================================="
 
 eval "$SSH_CMD \"
+  # Write web .env with API URL
+  cat > $APP_DIR/apps/web/.env << 'WEBEOF'
+NEXT_PUBLIC_API_URL=https://h7nda-3000.aiccloud.online
+NEXT_PUBLIC_WS_URL=wss://h7nda-3000.aiccloud.online
+WEBEOF
+
+  # Kill existing processes
   pkill -f 'node dist/index.js' || true
   pkill -f 'next start' || true
   sleep 2
+
+  # Start API
   cd $APP_DIR/apps/api && nohup node dist/index.js > /tmp/api.log 2>&1 &
+
+  # Start Web
   cd $APP_DIR/apps/web && nohup npm run start > /tmp/web.log 2>&1 &
-  sleep 3
-  echo 'API health:'
-  curl -s http://localhost:3000/health
-  echo ''
-  echo 'Web health:'
-  curl -s http://localhost:3001/
-  echo ''
-\""
+
+  sleep 4
+
+  # Verify
+  echo '=== API health ===' && curl -s http://localhost:3000/health && echo ''
+  echo '=== Web health ===' && curl -s http://localhost:3001/ | head -c 200 && echo ''
+\"
+"
 
 echo "========================================="
 echo "Deploy complete!"
