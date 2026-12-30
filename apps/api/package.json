@@ -9,7 +9,7 @@
     "test:binance": "tsx scripts/test-binance.ts"
   },
   "dependencies": {
-    "@binance-trader/shared": "workspace:*",
+    "@binance-trader/shared": "0.1.0",
     "@fastify/websocket": "^8.0.0",
     "bullmq": "^5.0.0",
     "drizzle-orm": "^0.31.0",
