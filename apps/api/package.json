@@ -9,7 +9,7 @@
     "test:binance": "tsx scripts/test-binance.ts"
   },
   "dependencies": {
-    "@binance-trader/shared": "0.1.0",
+    "@binance-trader/shared": "file:../../packages/shared",
     "@fastify/websocket": "^8.0.0",
     "@types/jsonwebtoken": "^9.0.6",
     "@types/node": "^20.0.0",
