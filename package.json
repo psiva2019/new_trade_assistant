@@ -7,7 +7,7 @@
   ],
   "scripts": {
     "prebuild": "rm -rf apps/web/.next apps/api/dist apps/api/.next apps/mobile/.expo",
-    "build": "cd apps/api && ../../node_modules/.bin/tsc && cd ../web && npm run build"
+    "build": "cd apps/api && ../../node_modules/.bin/tsc"
   },
   "dependencies": {
     "typescript": "^5.0.0"
