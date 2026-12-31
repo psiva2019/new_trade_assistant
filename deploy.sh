@@ -58,8 +58,9 @@ REDIS_URL=redis://127.0.0.1:6379
 ENVEOF
 fi
 
-pkill -f 'node dist/index.js' || true
-pkill -f 'next start' || true
+pkill -f '[n]ode dist/index.js' || true
+pkill -f '[n]ext-server' || true
+pkill -f '[n]ext start' || true
 sleep 2
 
 cd \"\$APP_DIR/apps/api\"
