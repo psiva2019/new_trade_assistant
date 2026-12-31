@@ -32,6 +32,7 @@ export const UserSettingsSchema = z.object({
   autoPickEnabled: z.boolean().default(false),
   autoPickIntervalMins: z.number().int().min(1).max(1440).default(10),
   autoPickLastRunAt: z.string().datetime().optional(),
+  expoPushToken: z.string().optional(),
   paused: z.boolean().default(false),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),

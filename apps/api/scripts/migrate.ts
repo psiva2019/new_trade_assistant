@@ -48,6 +48,7 @@ async function main() {
         auto_pick_enabled BOOLEAN NOT NULL DEFAULT false,
         auto_pick_interval_mins INTEGER NOT NULL DEFAULT 10,
         auto_pick_last_run_at TIMESTAMP,
+        expo_push_token TEXT,
         paused BOOLEAN NOT NULL DEFAULT false,
         created_at TIMESTAMP DEFAULT NOW(),
         updated_at TIMESTAMP DEFAULT NOW()
@@ -82,6 +83,11 @@ async function main() {
     await client.query(`
       ALTER TABLE user_settings
       ADD COLUMN IF NOT EXISTS auto_pick_last_run_at TIMESTAMP;
+    `);
+
+    await client.query(`
+      ALTER TABLE user_settings
+      ADD COLUMN IF NOT EXISTS expo_push_token TEXT;
     `);
 
     await client.query(`

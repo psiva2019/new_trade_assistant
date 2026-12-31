@@ -1,0 +1,321 @@
+export interface Decision {
+  id: string;
+  runId?: string | null;
+  symbol: string;
+  side: string;
+  agent: string;
+  confidence: number;
+  reasoning: string;
+  model?: string | null;
+  prompt?: string | null;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  thoughtTokens?: number | null;
+  totalTokens?: number | null;
+  costUsd?: number | null;
+  latencyMs?: number | null;
+  executed: boolean;
+  createdAt: string;
+  fallback?: boolean;
+}
+
+export interface ActiveRun {
+  runId: string;
+  symbol: string;
+  mode?: "manual" | "auto";
+  model?: string | null;
+  fallbackModel?: string | null;
+  startedAt: number;
+}
+
+export interface DecisionRun {
+  key: string;
+  symbol: string;
+  latestAt: string;
+  steps: Record<string, Decision>;
+  allSteps: Decision[];
+  models: string[];
+  hasError: boolean;
+  executed: boolean;
+  isAuto?: boolean;
+  isRunning?: boolean;
+  awaitingExecution?: boolean;
+}
+
+export interface Position {
+  id: string;
+  market?: "SPOT" | "FUTURES";
+  symbol: string;
+  side: string;
+  entryPrice: number;
+  quantity: number;
+  leverage: number;
+  slPrice: number | null;
+  tpPrice: number | null;
+  status: string;
+  pnl: number;
+  openedAt: string;
+  closedAt: string | null;
+}
+
+export interface Report {
+  id: string;
+  periodStart: string;
+  periodEnd: string;
+  balance: number;
+  pnl4h: number;
+  openPositions: number;
+  watchlist: string[];
+  createdAt: string;
+}
+
+export interface BinanceBalances {
+  ok: boolean;
+  testnet?: boolean;
+  binanceMode?: "SPOT" | "FUTURES" | "BOTH";
+  asset?: string;
+  spot?: { available: number; locked: number; total: number } | null;
+  spotError?: string | null;
+  futures?: {
+    available: number;
+    walletBalance: number;
+    unrealizedPnl: number;
+    total: number;
+  } | null;
+  futuresError?: string | null;
+  totalAvailable?: number | null;
+  totalBalance?: number | null;
+  updatedAt?: string;
+  error?: string;
+}
+
+export interface AutoPickStatus {
+  ok: boolean;
+  autoPickEnabled?: boolean;
+  autoPickIntervalMins?: number;
+  autoPickLastRunAt?: string | null;
+  openPositions?: number;
+  maxOpenPositions?: number;
+  blockedByMaxPositions?: boolean;
+  paused?: boolean;
+  binanceMode?: "SPOT" | "FUTURES" | "BOTH";
+  nextRunAt?: string | null;
+  error?: string;
+}
+
+export interface AgentPerformance {
+  ok: boolean;
+  totals?: {
+    totalTokens: number;
+    totalInputTokens: number;
+    totalOutputTokens: number;
+    totalThoughtTokens: number;
+    totalCostUsd: number;
+  };
+  byAgent?: Record<
+    string,
+    {
+      total: number;
+      executed: number;
+      avgConf: number;
+      totalTokens: number;
+      totalInputTokens: number;
+      totalOutputTokens: number;
+      totalThoughtTokens: number;
+      totalCostUsd: number;
+      avgLatencyMs: number;
+    }
+  >;
+  timeline?: Array<{
+    agent: string;
+    symbol: string;
+    side: string;
+    confidence: number;
+    model?: string | null;
+    totalTokens?: number | null;
+    costUsd?: number | null;
+    latencyMs?: number | null;
+    executed: boolean;
+    createdAt: string;
+  }>;
+}
+
+export const DEFAULT_USDT_SYMBOLS = [
+  "BTCUSDT",
+  "ETHUSDT",
+  "SOLUSDT",
+  "BNBUSDT",
+  "XRPUSDT",
+  "ADAUSDT",
+  "DOGEUSDT",
+  "AVAXUSDT",
+  "DOTUSDT",
+  "LINKUSDT",
+  "LTCUSDT",
+  "TRXUSDT",
+  "SHIBUSDT",
+  "UNIUSDT",
+  "ATOMUSDT",
+  "NEARUSDT",
+  "SUIUSDT",
+  "APTUSDT",
+];
+
+export const MODEL_SUGGESTIONS = [
+  "gemini-helium",
+  "gemini-3.5-flash-lite",
+  "gemini-4-neon",
+  "gemini-4-carbon",
+];
+
+export const AGENT_FLOW_ORDER = ["scanner", "ta", "sentiment", "super", "execution"] as const;
+
+export const AGENT_LABELS: Record<string, string> = {
+  scanner: "Coin Analyser",
+  ta: "TA",
+  sentiment: "Sentiment",
+  super: "Super",
+  execution: "Exec",
+};
+
+export const ACTIVE_RUN_TTL_MS = 120_000;
+export const EXEC_WAIT_MS = 20_000;
+
+export function isDecisionError(d: Decision): boolean {
+  const text = (d.reasoning || "").toLowerCase();
+  return (
+    text.includes("error") ||
+    text.includes("timeout") ||
+    text.includes("unavailable") ||
+    Boolean(d.fallback)
+  );
+}
+
+export function groupDecisionsIntoRuns(decisions: Decision[]): DecisionRun[] {
+  const map = new Map<string, Decision[]>();
+  for (const d of decisions) {
+    const key = d.runId
+      ? `run:${d.runId}`
+      : `legacy:${d.symbol}:${Math.floor(new Date(d.createdAt).getTime() / 60000)}`;
+    const list = map.get(key);
+    if (list) list.push(d);
+    else map.set(key, [d]);
+  }
+
+  const runs: DecisionRun[] = [];
+  for (const [key, list] of Array.from(map.entries())) {
+    const sorted = [...list].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+    const steps: Record<string, Decision> = {};
+    for (const d of sorted) {
+      if (!steps[d.agent]) steps[d.agent] = d;
+    }
+    const orderedSteps = [
+      ...AGENT_FLOW_ORDER.map((a) => steps[a]).filter(Boolean),
+      ...sorted.filter((d) => !AGENT_FLOW_ORDER.includes(d.agent as any)),
+    ];
+    const models = Array.from(
+      new Set(orderedSteps.map((d) => d.model).filter((m): m is string => Boolean(m)))
+    );
+
+    runs.push({
+      key,
+      symbol: sorted[0].symbol,
+      latestAt: sorted[0].createdAt,
+      steps,
+      allSteps: [...list].sort((a, b) => {
+        const ai = AGENT_FLOW_ORDER.indexOf(a.agent as any);
+        const bi = AGENT_FLOW_ORDER.indexOf(b.agent as any);
+        if (ai !== bi) return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
+        return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+      }),
+      models,
+      hasError: list.some(isDecisionError),
+      executed: list.some((d) => d.executed),
+      isAuto: Boolean(steps.scanner),
+    });
+  }
+
+  return runs.sort((a, b) => new Date(b.latestAt).getTime() - new Date(a.latestAt).getTime());
+}
+
+export function isRunComplete(run: DecisionRun, nowMs: number): boolean {
+  const superStep = run.steps.super;
+  if (!superStep) return false;
+  if (superStep.side === "BUY" || superStep.side === "SELL") {
+    if (run.steps.execution) return true;
+    return nowMs - new Date(superStep.createdAt).getTime() > EXEC_WAIT_MS;
+  }
+  return true;
+}
+
+export function mergeRunsWithActive(
+  decisions: Decision[],
+  activeRuns: ActiveRun[],
+  nowMs: number
+): DecisionRun[] {
+  const base = groupDecisionsIntoRuns(decisions);
+  const byKey = new Map<string, DecisionRun>(base.map((r) => [r.key, r]));
+
+  for (const active of activeRuns) {
+    const key = `run:${active.runId}`;
+    const existing = byKey.get(key);
+    const expired = nowMs - active.startedAt > ACTIVE_RUN_TTL_MS;
+    if (existing) {
+      const done = isRunComplete(existing, nowMs) || expired;
+      existing.isRunning = !done;
+      existing.isAuto = existing.isAuto || active.mode === "auto";
+      existing.awaitingExecution =
+        !done &&
+        Boolean(existing.steps.super) &&
+        (existing.steps.super.side === "BUY" || existing.steps.super.side === "SELL") &&
+        !existing.steps.execution;
+      if (existing.models.length === 0 && active.model) {
+        existing.models = [active.model];
+      }
+    } else if (!expired) {
+      byKey.set(key, {
+        key,
+        symbol: active.mode === "auto" ? "AUTO PICK" : active.symbol,
+        latestAt: new Date(active.startedAt).toISOString(),
+        steps: {},
+        allSteps: [],
+        models: [active.model, active.fallbackModel].filter((m): m is string => Boolean(m)),
+        hasError: false,
+        executed: false,
+        isAuto: active.mode === "auto",
+        isRunning: true,
+        awaitingExecution: false,
+      });
+    }
+  }
+
+  for (const run of Array.from(byKey.values())) {
+    if (run.isRunning === undefined && !run.steps.super) {
+      const age = nowMs - new Date(run.latestAt).getTime();
+      if (age >= 0 && age < ACTIVE_RUN_TTL_MS) run.isRunning = true;
+    }
+  }
+
+  return Array.from(byKey.values()).sort(
+    (a, b) => new Date(b.latestAt).getTime() - new Date(a.latestAt).getTime()
+  );
+}
+
+export function fmtUsdt(n: number | null | undefined): string {
+  return typeof n === "number" && Number.isFinite(n)
+    ? `${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDT`
+    : "—";
+}
+
+export function fmtCost(n: number | null | undefined): string {
+  if (typeof n !== "number" || !Number.isFinite(n)) return "—";
+  if (n === 0) return "$0.00";
+  if (n < 0.01) return `$${n.toFixed(5)}`;
+  return `$${n.toFixed(4)}`;
+}
+
+export function fmtTokens(n: number | null | undefined): string {
+  return typeof n === "number" && Number.isFinite(n) ? n.toLocaleString() : "—";
+}

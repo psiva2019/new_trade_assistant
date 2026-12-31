@@ -39,6 +39,7 @@ export const userSettings = pgTable("user_settings", {
   autoPickEnabled: boolean("auto_pick_enabled").notNull().default(false),
   autoPickIntervalMins: integer("auto_pick_interval_mins").notNull().default(10),
   autoPickLastRunAt: timestamp("auto_pick_last_run_at"),
+  expoPushToken: text("expo_push_token"),
   paused: boolean("paused").notNull().default(false),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),

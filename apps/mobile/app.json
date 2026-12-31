@@ -1,11 +1,30 @@
 {
   "expo": {
-    "name": "binance-trader",
+    "name": "Binance Trader",
     "slug": "binance-trader",
+    "scheme": "binancetrader",
     "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "bundleIdentifier": "com.binancetrader.mobile",
+      "supportsTablet": false,
+      "infoPlist": {
+        "NSFaceIDUsageDescription": "Use Face ID to unlock your trading dashboard and settings."
+      }
+    },
     "plugins": [
       "expo-notifications",
-      "expo-local-authentication"
-    ]
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Allow Binance Trader to use Face ID to unlock your dashboard."
+        }
+      ],
+      "expo-secure-store"
+    ],
+    "extra": {
+      "apiUrl": "https://h7nda-3000.aiccloud.online"
+    }
   }
 }

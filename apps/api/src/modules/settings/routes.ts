@@ -3,6 +3,7 @@ import { z } from "zod";
 import { authenticate } from "../../middleware/auth";
 import { query } from "../../db/client";
 import { encrypt, decrypt, maskSecret } from "../../lib/encryption";
+import { sendExpoPush } from "../../lib/push";
 
 const SettingsSchema = z.object({
   binanceApiKey: z.string().min(1).optional(),
@@ -275,6 +276,41 @@ export function settingsRoutes(app: FastifyInstance, prefix = "") {
       );
       const status = await buildAutoPickStatus(userId);
       return reply.send(status);
+    }
+  );
+
+  // Push notification token registration & test (for iPhone app)
+  app.post(
+    `${prefix}/settings/push-token`,
+    { preHandler: [authenticate] },
+    async (request, reply) => {
+      const userId = (request.user as { sub: string }).sub;
+      const parsed = z.object({ token: z.string().trim().min(10).max(255) }).safeParse(request.body ?? {});
+      if (!parsed.success) {
+        return reply.status(400).send({ error: "Invalid Expo push token" });
+      }
+      await query(
+        "UPDATE user_settings SET expo_push_token = $2, updated_at = NOW() WHERE user_id = $1",
+        [userId, parsed.data.token]
+      );
+      return reply.send({ ok: true });
+    }
+  );
+
+  app.post(
+    `${prefix}/settings/push-test`,
+    { preHandler: [authenticate] },
+    async (request, reply) => {
+      const userId = (request.user as { sub: string }).sub;
+      const sent = await sendExpoPush(userId, {
+        title: "Binance Trader",
+        body: "Push notifications are active on your iPhone.",
+        data: { type: "test" },
+      });
+      if (!sent) {
+        return reply.status(400).send({ ok: false, error: "No valid Expo push token registered for this device yet" });
+      }
+      return reply.send({ ok: true });
     }
   );
 

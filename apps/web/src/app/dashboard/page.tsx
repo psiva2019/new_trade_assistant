@@ -1509,6 +1509,24 @@ function SettingsTab({ onRefresh }: { onRefresh: () => void }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const [pairCode, setPairCode] = useState<string | null>(null);
+  const [pairExpiresSec, setPairExpiresSec] = useState<number>(0);
+  const [pairBusy, setPairBusy] = useState(false);
+  const [pairError, setPairError] = useState<string | null>(null);
+
+  const handleGeneratePairCode = async () => {
+    setPairBusy(true);
+    setPairError(null);
+    try {
+      const res = await apiPost("/api/auth/pair/create", {});
+      setPairCode(String(res.code));
+      setPairExpiresSec(Number(res.expiresInSec ?? 300));
+    } catch (err: any) {
+      setPairError(err?.message ?? "Failed to generate code");
+    } finally {
+      setPairBusy(false);
+    }
+  };
 
   useEffect(() => {
     apiGet("/api/settings")
@@ -1574,6 +1592,48 @@ function SettingsTab({ onRefresh }: { onRefresh: () => void }) {
 
   return (
     <div className="max-w-2xl mx-auto space-y-6">
+      <div className="bg-white/60 backdrop-blur-xl rounded-3xl border border-white/60 shadow-sm p-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <h2 className="text-base font-bold text-gray-800">Link iPhone App</h2>
+            <p className="text-xs text-gray-500 mt-1">
+              Generate a one-time 6-digit code to sign in on your iPhone without copying a JWT token.
+            </p>
+          </div>
+          <GlossyButton
+            type="button"
+            variant="ghost"
+            disabled={pairBusy}
+            onClick={handleGeneratePairCode}
+            className="px-4 py-2 text-xs whitespace-nowrap"
+          >
+            {pairBusy ? "Generating..." : "Generate 6-Digit Code"}
+          </GlossyButton>
+        </div>
+        {pairError && (
+          <p className="mt-3 text-xs text-rose-600">{pairError}</p>
+        )}
+        {pairCode && (
+          <div className="mt-4 flex items-center justify-between rounded-2xl border border-gray-200 bg-blue-50 px-5 py-3">
+            <div>
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-500">
+                Enter this code on your iPhone (expires in {Math.round(pairExpiresSec / 60)} min)
+              </p>
+              <p className="text-2xl font-bold font-mono tracking-[0.35em] text-blue-600 mt-1">
+                {pairCode}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => navigator.clipboard.writeText(pairCode)}
+              className="text-xs text-blue-600 hover:text-blue-800 underline"
+            >
+              Copy
+            </button>
+          </div>
+        )}
+      </div>
+
       <div className="bg-white/60 backdrop-blur-xl rounded-3xl border border-white/60 shadow-sm p-8">
         <h2 className="text-lg font-bold text-gray-800 mb-6">Settings</h2>
         <p className="text-sm text-gray-500 mb-6">

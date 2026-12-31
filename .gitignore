@@ -13,6 +13,9 @@ node_modules/
 dist/
 .next/
 .drizzle/
+.expo/
+apps/mobile/ios/
+apps/mobile/android/
 
 # Logs
 *.log

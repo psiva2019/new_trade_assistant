@@ -2,6 +2,7 @@ import { Worker, Job } from "bullmq";
 import { query } from "../../db/client";
 import { loadAgentContext } from "../context";
 import { getWorkerConnection } from "../../bull/queues";
+import { sendExpoPush } from "../../lib/push";
 
 interface ExecutionJobData {
   userId: string;
@@ -154,6 +155,11 @@ async function runSpotExecution(
     `[SPOT] Order ${order.orderId} ${order.status ?? "NEW"}: ${positionNote}. Risk: alloc ${ctx.risk.maxAllocationPct}% SL ${ctx.risk.slPct}% TP ${ctx.risk.tpPct}%. ${reasoning}`,
     runId
   );
+  void sendExpoPush(userId, {
+    title: `[SPOT] ${side} ${symbol}`,
+    body: positionNote,
+    data: { market: "SPOT", symbol, side, orderId: String(order.orderId ?? "") },
+  });
 
   return {
     executed: true,
@@ -346,6 +352,11 @@ async function runFuturesExecution(
     `[FUTURES] Order ${order.orderId} ${order.status ?? "NEW"}: ${positionNote}. Risk: alloc ${ctx.risk.maxAllocationPct}% lev ${leverage}x SL ${ctx.risk.slPct}% TP ${ctx.risk.tpPct}%. ${reasoning}`,
     runId
   );
+  void sendExpoPush(userId, {
+    title: `[FUTURES ${leverage}x] ${side} ${symbol}`,
+    body: positionNote,
+    data: { market: "FUTURES", symbol, side, leverage, orderId: String(order.orderId ?? "") },
+  });
 
   return {
     executed: true,
