@@ -1,8 +1,8 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { ArrowRight, LogOut, BarChart3, Settings as SettingsIcon, ShieldAlert, RefreshCw } from "lucide-react";
-import { apiGet, apiPost, getToken, removeToken } from "@/lib/api";
+import { ArrowRight, LogOut, BarChart3, Settings as SettingsIcon, ShieldAlert, RefreshCw, Play, Plus } from "lucide-react";
+import { apiGet, apiPost, apiPut, getToken, removeToken } from "@/lib/api";
 import { GlossyCard } from "@/components/GlossyCard";
 import { GlossyButton } from "@/components/GlossyButton";
 import { useAuth } from "@/context/AuthContext";
@@ -194,6 +194,23 @@ function DashboardContent({
   loading: boolean;
   onRefresh: () => void;
 }) {
+  const [analyzeSymbol, setAnalyzeSymbol] = useState("BTCUSDT");
+  const [analyzing, setAnalyzing] = useState(false);
+  const [analyzeResult, setAnalyzeResult] = useState<string | null>(null);
+
+  const handleAnalyze = async () => {
+    setAnalyzing(true);
+    setAnalyzeResult(null);
+    try {
+      const res = await apiPost("/api/analyze", { symbol: analyzeSymbol, interval: "1h" });
+      setAnalyzeResult(`Queued analysis for ${res.symbol ?? analyzeSymbol} (job ${res.jobId})`);
+    } catch (err: any) {
+      setAnalyzeResult(`Analysis failed: ${err?.message ?? "unknown error"}`);
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="flex flex-col items-center justify-center py-20 animate-pulse">
@@ -205,6 +222,32 @@ function DashboardContent({
 
   return (
     <div className="space-y-8">
+      {/* Analyze action */}
+      <GlossyCard className="p-6">
+        <div className="flex flex-col md:flex-row md:items-center gap-4">
+          <div className="flex items-center gap-3">
+            <Play className="w-5 h-5 text-blue-600" />
+            <span className="font-bold text-gray-800">Run Agent Analysis</span>
+          </div>
+          <div className="flex items-center gap-2 w-full md:w-auto">
+            <input
+              value={analyzeSymbol}
+              onChange={(e) => setAnalyzeSymbol(e.target.value.toUpperCase())}
+              placeholder="BTCUSDT"
+              className="px-3 py-2 rounded-xl border border-gray-200 bg-white/60 text-sm focus:ring-2 focus:ring-blue-500 outline-none w-full md:w-32"
+            />
+            <GlossyButton onClick={handleAnalyze} disabled={analyzing}>
+              {analyzing ? "Running..." : "Analyze"} <Play className="ml-2 w-4 h-4" />
+            </GlossyButton>
+          </div>
+          {analyzeResult && (
+            <p className={`text-sm ${analyzeResult.startsWith("Analysis failed") ? "text-rose-600" : "text-emerald-600"} font-medium`}>
+              {analyzeResult}
+            </p>
+          )}
+        </div>
+      </GlossyCard>
+
       {/* Summary cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
         <SummaryCard title="Open Positions" value={positions.length} icon={BarChart3} color="bg-blue-500" />
@@ -343,6 +386,48 @@ function DashboardContent({
 }
 
 function SettingsTab({ onRefresh }: { onRefresh: () => void }) {
+  const [settings, setSettings] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+
+  useEffect(() => {
+    apiGet("/api/settings")
+      .then((data) => {
+        setSettings(data ?? {});
+        setLoading(false);
+      })
+      .catch((err) => {
+        setError(err.message);
+        setLoading(false);
+      });
+  }, []);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setError(null);
+    setSaved(false);
+    try {
+      await apiPut("/api/settings", settings);
+      setSaved(true);
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="max-w-2xl mx-auto py-20 animate-pulse">
+        <div className="w-16 h-16 rounded-full bg-blue-200 mx-auto mb-4" />
+        <p className="text-center text-gray-600">Loading settings...</p>
+      </div>
+    );
+  }
+
   return (
     <div className="max-w-2xl mx-auto space-y-6">
       <div className="bg-white/60 backdrop-blur-xl rounded-3xl border border-white/60 shadow-sm p-8">
@@ -350,9 +435,111 @@ function SettingsTab({ onRefresh }: { onRefresh: () => void }) {
         <p className="text-sm text-gray-500 mb-6">
           Configure your Binance API keys and risk parameters. These are encrypted and tied to your Google account.
         </p>
-        <div className="text-center py-8">
-          <p className="text-gray-500">Settings form coming soon — connect your Binance API keys here.</p>
-        </div>
+
+        {error && (
+          <div className="bg-rose-50 border border-rose-200 rounded-xl p-4 mb-6 text-rose-700 text-sm">
+            {error}
+          </div>
+        )}
+        {saved && (
+          <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 mb-6 text-emerald-700 text-sm flex items-center gap-2">
+            <span>✅</span> Settings saved successfully.
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} className="space-y-5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <div className="bg-white/50 rounded-xl p-4 border border-white/50">
+              <label className="block text-xs font-medium text-gray-500 uppercase mb-2">Binance API Key</label>
+              <input
+                type="text"
+                placeholder="••••••••"
+                defaultValue={settings.binanceApiKey || ""}
+                onChange={(e) => setSettings({ ...settings, binanceApiKey: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-gray-200 bg-white/60 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+              />
+            </div>
+            <div className="bg-white/50 rounded-xl p-4 border border-white/50">
+              <label className="block text-xs font-medium text-gray-500 uppercase mb-2">Binance API Secret</label>
+              <input
+                type="password"
+                placeholder="••••••••"
+                defaultValue={settings.binanceApiSecret || ""}
+                onChange={(e) => setSettings({ ...settings, binanceApiSecret: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-gray-200 bg-white/60 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="bg-white/50 rounded-xl p-4 border border-white/50">
+            <label className="block text-xs font-medium text-gray-500 uppercase mb-2">Binance Mode</label>
+            <select
+              defaultValue={settings.binanceMode || "SPOT"}
+              onChange={(e) => setSettings({ ...settings, binanceMode: e.target.value })}
+              className="w-full px-3 py-2 rounded-lg border border-gray-200 bg-white/60 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+            >
+              <option value="SPOT">SPOT</option>
+              <option value="FUTURES">FUTURES</option>
+              <option value="BOTH">BOTH</option>
+            </select>
+          </div>
+
+          <div className="flex items-center gap-3 p-4 bg-blue-50 rounded-lg border border-blue-100">
+            <input
+              type="checkbox"
+              defaultChecked={settings.testnet !== false}
+              onChange={(e) => setSettings({ ...settings, testnet: e.target.checked })}
+              className="w-5 h-5 text-blue-600 rounded"
+            />
+            <label className="text-sm font-medium text-gray-700">
+              Testnet Mode (Safe for development)
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
+            <div className="bg-white/50 rounded-xl p-4 border border-white/50">
+              <label className="block text-xs font-medium text-gray-500 uppercase mb-2">Max Allocation %</label>
+              <input
+                type="number"
+                defaultValue={settings.riskMaxAllocationPct ?? 10}
+                onChange={(e) => setSettings({ ...settings, riskMaxAllocationPct: Number(e.target.value) })}
+                className="w-full px-3 py-2 rounded-lg border border-gray-200 bg-white/60 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+              />
+            </div>
+            <div className="bg-white/50 rounded-xl p-4 border border-white/50">
+              <label className="block text-xs font-medium text-gray-500 uppercase mb-2">Max Open Positions</label>
+              <input
+                type="number"
+                defaultValue={settings.riskMaxOpenPositions ?? 5}
+                onChange={(e) => setSettings({ ...settings, riskMaxOpenPositions: Number(e.target.value) })}
+                className="w-full px-3 py-2 rounded-lg border border-gray-200 bg-white/60 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+              />
+            </div>
+            <div className="bg-white/50 rounded-xl p-4 border border-white/50">
+              <label className="block text-xs font-medium text-gray-500 uppercase mb-2">SL % / TP %</label>
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="number"
+                  defaultValue={settings.riskSlPct ?? 2}
+                  onChange={(e) => setSettings({ ...settings, riskSlPct: Number(e.target.value) })}
+                  className="px-3 py-2 rounded-lg border border-gray-200 bg-white/60 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+                />
+                <input
+                  type="number"
+                  defaultValue={settings.riskTpPct ?? 4}
+                  onChange={(e) => setSettings({ ...settings, riskTpPct: Number(e.target.value) })}
+                  className="px-3 py-2 rounded-lg border border-gray-200 bg-white/60 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="pt-4">
+            <GlossyButton type="submit" disabled={saving} className="w-full">
+              {saving ? "Saving..." : "Save Changes"}
+            </GlossyButton>
+          </div>
+        </form>
       </div>
     </div>
   );
