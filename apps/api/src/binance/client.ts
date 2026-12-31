@@ -323,6 +323,18 @@ export class BinanceClient {
     return this.signed<any>("DELETE", "/api/v3/openOrders", { symbol });
   }
 
+  async spotOpenOrders(symbol: string) {
+    return this.signed<any[]>("GET", "/api/v3/openOrders", { symbol });
+  }
+
+  async spotMyTrades(symbol: string, limit = 5) {
+    return this.signed<any[]>("GET", "/api/v3/myTrades", { symbol, limit });
+  }
+
+  async futuresUserTrades(symbol: string, limit = 5) {
+    return this.signedFutures<any[]>("GET", "/fapi/v1/userTrades", { symbol, limit });
+  }
+
   /**
    * Place a USD-M Futures conditional SL/TP order via the Algo Order API (POST /fapi/v1/algoOrder).
    * Falls back to legacy POST /fapi/v1/order only if the endpoint returns 404 (older testnet).

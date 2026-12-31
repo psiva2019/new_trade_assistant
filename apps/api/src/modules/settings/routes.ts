@@ -25,6 +25,7 @@ const SettingsSchema = z.object({
   riskTpPct: z.number().min(0).default(4),
   autoPickEnabled: z.boolean().optional(),
   autoPickIntervalMins: z.number().int().min(1).max(1440).optional(),
+  ntfyTopic: z.string().trim().max(120).optional(),
 });
 
 const AutoPickSchema = z.object({
@@ -128,6 +129,7 @@ export function settingsRoutes(app: FastifyInstance, prefix = "") {
         autoPickEnabled: Boolean(s.auto_pick_enabled),
         autoPickIntervalMins: Math.max(1, Number(s.auto_pick_interval_mins ?? 10)),
         autoPickLastRunAt: s.auto_pick_last_run_at ?? null,
+        ntfyTopic: s.ntfy_topic ?? null,
         paused: s.paused,
         binanceApiKey: maskStored(s.binance_api_key_enc),
         binanceApiSecret: maskStored(s.binance_api_secret_enc),
@@ -198,6 +200,7 @@ export function settingsRoutes(app: FastifyInstance, prefix = "") {
         data.riskTpPct,
         data.autoPickEnabled ?? existing?.auto_pick_enabled ?? false,
         data.autoPickIntervalMins ?? existing?.auto_pick_interval_mins ?? 10,
+        data.ntfyTopic !== undefined ? (data.ntfyTopic.trim() || null) : (existing?.ntfy_topic ?? null),
       ];
 
       if (existing) {
@@ -211,6 +214,7 @@ export function settingsRoutes(app: FastifyInstance, prefix = "") {
             risk_max_leverage=$15, risk_daily_drawdown_kill_pct=$16,
             risk_sl_pct=$17, risk_tp_pct=$18,
             auto_pick_enabled=$19, auto_pick_interval_mins=$20,
+            ntfy_topic=$21,
             updated_at=NOW()
           WHERE user_id=$1`,
           values
@@ -224,8 +228,8 @@ export function settingsRoutes(app: FastifyInstance, prefix = "") {
              ai_api_key_enc, ai_temperature,
              risk_max_allocation_pct, risk_max_open_positions, risk_max_leverage,
              risk_daily_drawdown_kill_pct, risk_sl_pct, risk_tp_pct,
-             auto_pick_enabled, auto_pick_interval_mins)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
+             auto_pick_enabled, auto_pick_interval_mins, ntfy_topic)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`,
           values
         );
       }
@@ -297,20 +301,46 @@ export function settingsRoutes(app: FastifyInstance, prefix = "") {
     }
   );
 
+  app.get(
+    `${prefix}/notifications`,
+    { preHandler: [authenticate] },
+    async (request, reply) => {
+      const userId = (request.user as { sub: string }).sub;
+      const limitRaw = Number((request.query as any)?.limit ?? 20);
+      const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(Math.floor(limitRaw), 100) : 20;
+      const rows = (await query(
+        `SELECT id, event_type, title, body, data, created_at
+         FROM notifications
+         WHERE user_id = $1
+         ORDER BY created_at DESC
+         LIMIT $2`,
+        [userId, limit]
+      )) as any[];
+      return reply.send({
+        notifications: rows.map((r) => ({
+          id: r.id,
+          eventType: r.event_type,
+          title: r.title,
+          body: r.body,
+          data: r.data ?? {},
+          createdAt: r.created_at,
+        })),
+      });
+    }
+  );
+
   app.post(
     `${prefix}/settings/push-test`,
     { preHandler: [authenticate] },
     async (request, reply) => {
       const userId = (request.user as { sub: string }).sub;
       const sent = await sendExpoPush(userId, {
+        eventType: "TEST",
         title: "Binance Trader",
-        body: "Push notifications are active on your iPhone.",
+        body: "Notifications are active for Spot/Futures entries, TP/SL hits, and Auto Runs.",
         data: { type: "test" },
       });
-      if (!sent) {
-        return reply.status(400).send({ ok: false, error: "No valid Expo push token registered for this device yet" });
-      }
-      return reply.send({ ok: true });
+      return reply.send({ ok: true, ...sent });
     }
   );
 

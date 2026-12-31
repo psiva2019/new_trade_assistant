@@ -1570,6 +1570,7 @@ function SettingsTab({ onRefresh }: { onRefresh: () => void }) {
         riskDailyDrawdownKillPct: settings.riskDailyDrawdownKillPct ?? 5,
         riskSlPct: settings.riskSlPct ?? 2,
         riskTpPct: settings.riskTpPct ?? 4,
+        ...(settings.ntfyTopic !== undefined ? { ntfyTopic: String(settings.ntfyTopic).trim() } : {}),
         ...(secrets.binanceApiKey.trim()
           ? { binanceApiKey: secrets.binanceApiKey.trim() }
           : {}),
@@ -1841,6 +1842,40 @@ function SettingsTab({ onRefresh }: { onRefresh: () => void }) {
                 />
               </div>
             </div>
+          </div>
+
+          <div className="space-y-2 rounded-2xl border border-white/50 bg-white/30 p-5">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div>
+                <h3 className="font-semibold text-gray-800">iPhone Notifications (Entries, TP/SL &amp; Auto Runs)</h3>
+                <p className="mt-0.5 text-xs text-gray-500">
+                  Optional free lock-screen push via ntfy.sh — subscribe to this secret topic in the iPhone ntfy app (works even on a free Apple Personal Team).
+                </p>
+              </div>
+              <GlossyButton
+                type="button"
+                variant="ghost"
+                onClick={async () => {
+                  try {
+                    const res = await apiPost("/api/settings/push-test", {});
+                    setError(null);
+                    setSaved(Boolean(res?.ok));
+                  } catch (err: any) {
+                    setError(err?.message ?? "Test alert failed");
+                  }
+                }}
+                className="px-3 py-1.5 text-xs"
+              >
+                Send Test Alert
+              </GlossyButton>
+            </div>
+            <input
+              type="text"
+              value={settings.ntfyTopic || ""}
+              placeholder="e.g. my-secret-binance-agent-987"
+              onChange={(e) => setSettings({ ...settings, ntfyTopic: e.target.value })}
+              className="w-full px-3 py-2 rounded-lg border border-gray-200 bg-white/60 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+            />
           </div>
 
           <div className="pt-4">

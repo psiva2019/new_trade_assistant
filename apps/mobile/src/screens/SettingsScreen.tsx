@@ -78,6 +78,7 @@ export function SettingsScreen({
         riskDailyDrawdownKillPct: Number(settings.riskDailyDrawdownKillPct ?? 5),
         riskSlPct: Number(settings.riskSlPct ?? 2),
         riskTpPct: Number(settings.riskTpPct ?? 4),
+        ntfyTopic: settings.ntfyTopic?.trim() || undefined,
         ...(secrets.binanceApiKey.trim() ? { binanceApiKey: secrets.binanceApiKey.trim() } : {}),
         ...(secrets.binanceApiSecret.trim() ? { binanceApiSecret: secrets.binanceApiSecret.trim() } : {}),
         ...(secrets.binanceFuturesApiKey.trim()
@@ -247,13 +248,27 @@ export function SettingsScreen({
             </Text>
           </TouchableOpacity>
         </View>
+        <Field
+          label="ntfy.sh Topic (free iPhone lock-screen push)"
+          value={settings.ntfyTopic || ""}
+          onChange={(v) => setSettings({ ...settings, ntfyTopic: v })}
+          placeholder="e.g. my-secret-binance-agent-987"
+          palette={palette}
+        />
+        <Text style={{ fontSize: 11, color: palette.textSubtle, lineHeight: 15 }}>
+          Install free ntfy app on iPhone and subscribe to this topic for instant lock-screen alerts on entries, TP/SL hits, and Auto Runs (no paid Apple Developer account needed).
+        </Text>
         <TouchableOpacity
           onPress={async () => {
             try {
-              await apiPost("/api/settings/push-test");
-              Alert.alert("Sent", "Test notification sent to your iPhone.");
+              const res = await apiPost("/api/settings/push-test");
+              const parts: string[] = [];
+              if (res?.saved) parts.push("in-app banner queued");
+              if (res?.ntfySent) parts.push("ntfy push sent");
+              if (res?.expoSent) parts.push("Expo push sent");
+              Alert.alert("Test Sent", parts.join(" · ") || "Triggered.");
             } catch (err: any) {
-              Alert.alert("Push unavailable", err?.message ?? "No push token registered on this device.");
+              Alert.alert("Push error", err?.message ?? "Could not send test alert.");
             }
           }}
           style={[styles.smallBtn, { backgroundColor: palette.surfaceAccent, borderColor: palette.primary, alignItems: "center", paddingVertical: 10 }]}

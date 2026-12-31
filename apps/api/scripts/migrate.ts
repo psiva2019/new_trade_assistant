@@ -49,6 +49,7 @@ async function main() {
         auto_pick_interval_mins INTEGER NOT NULL DEFAULT 10,
         auto_pick_last_run_at TIMESTAMP,
         expo_push_token TEXT,
+        ntfy_topic TEXT,
         paused BOOLEAN NOT NULL DEFAULT false,
         created_at TIMESTAMP DEFAULT NOW(),
         updated_at TIMESTAMP DEFAULT NOW()
@@ -88,6 +89,11 @@ async function main() {
     await client.query(`
       ALTER TABLE user_settings
       ADD COLUMN IF NOT EXISTS expo_push_token TEXT;
+    `);
+
+    await client.query(`
+      ALTER TABLE user_settings
+      ADD COLUMN IF NOT EXISTS ntfy_topic TEXT;
     `);
 
     await client.query(`
@@ -188,6 +194,18 @@ async function main() {
         open_positions INTEGER NOT NULL DEFAULT 0,
         watchlist JSONB NOT NULL DEFAULT '[]',
         created_at TIMESTAMP DEFAULT NOW()
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS notifications (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id UUID REFERENCES users(id) NOT NULL,
+        event_type VARCHAR(30) NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        data JSONB NOT NULL DEFAULT '{}',
+        created_at TIMESTAMP DEFAULT NOW() NOT NULL
       );
     `);
 

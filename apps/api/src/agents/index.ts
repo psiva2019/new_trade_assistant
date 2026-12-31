@@ -7,6 +7,7 @@ import { worker as executionWorker } from "./execution/worker";
 import { worker as reporterWorker } from "./reporter/worker";
 import { enqueueAutoAnalysis, getQueues, closeBullMQ } from "../bull/queues";
 import { query } from "../db/client";
+import { monitorOpenPositions } from "./monitor";
 
 const workers: Worker[] = [
   scannerWorker,
@@ -20,6 +21,8 @@ const workers: Worker[] = [
 let started = false;
 let autoPickTimer: ReturnType<typeof setInterval> | null = null;
 let autoPickRunning = false;
+let monitorTimer: ReturnType<typeof setInterval> | null = null;
+let monitorRunning = false;
 
 /**
  * Checks every minute for users whose Auto-Pick schedule is enabled and due.
@@ -105,13 +108,29 @@ export async function startWorkers() {
   }, 60_000);
   if (typeof autoPickTimer.unref === "function") autoPickTimer.unref();
 
-  console.log("[workers] started: scanner, ta, sentiment, super, execution, reporter (4h cron + auto-pick 1m tick)");
+  // Open position TP/SL fill monitor (checks every 30s)
+  monitorTimer = setInterval(() => {
+    if (monitorRunning) return;
+    monitorRunning = true;
+    void monitorOpenPositions()
+      .catch((err) => console.error("[monitor] tick failed:", err?.message ?? err))
+      .finally(() => {
+        monitorRunning = false;
+      });
+  }, 30_000);
+  if (typeof monitorTimer.unref === "function") monitorTimer.unref();
+
+  console.log("[workers] started: scanner, ta, sentiment, super, execution, reporter (4h cron + auto-pick 1m + tp/sl monitor 30s)");
 }
 
 export async function stopWorkers() {
   if (autoPickTimer) {
     clearInterval(autoPickTimer);
     autoPickTimer = null;
+  }
+  if (monitorTimer) {
+    clearInterval(monitorTimer);
+    monitorTimer = null;
   }
   await Promise.allSettled(workers.map((w) => w.close()));
   await closeBullMQ();

@@ -40,6 +40,7 @@ export const userSettings = pgTable("user_settings", {
   autoPickIntervalMins: integer("auto_pick_interval_mins").notNull().default(10),
   autoPickLastRunAt: timestamp("auto_pick_last_run_at"),
   expoPushToken: text("expo_push_token"),
+  ntfyTopic: text("ntfy_topic"),
   paused: boolean("paused").notNull().default(false),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
@@ -107,5 +108,15 @@ export const reports = pgTable("reports", {
   pnl4h: numeric("pnl_4h", { precision: 20, scale: 8 }).notNull(),
   openPositions: integer("open_positions").notNull().default(0),
   watchlist: jsonb("watchlist").notNull().default([]),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+export const notifications = pgTable("notifications", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  userId: uuid("user_id").references(() => users.id).notNull(),
+  eventType: text("event_type").notNull(),
+  title: text("title").notNull(),
+  body: text("body").notNull(),
+  data: jsonb("data").notNull().default({}),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });

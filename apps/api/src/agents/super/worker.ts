@@ -3,6 +3,7 @@ import { query } from "../../db/client";
 import { loadAgentContext } from "../context";
 import { aiVote, hold, AgentVote } from "../ai";
 import { getQueues, getWorkerConnection } from "../../bull/queues";
+import { sendExpoPush } from "../../lib/push";
 
 const MIN_CONFIDENCE = 0.6;
 
@@ -11,6 +12,7 @@ interface SuperJobData {
   symbol: string;
   interval?: string;
   runId?: string;
+  source?: "manual" | "scheduler";
   model?: string;
   fallbackModel?: string;
   binanceMode?: "SPOT" | "FUTURES" | "BOTH";
@@ -54,7 +56,7 @@ async function recordTrace(
 }
 
 async function runSuper(job: Job<SuperJobData>): Promise<SuperResult> {
-  const { userId, symbol, runId, model, fallbackModel, binanceMode } = job.data;
+  const { userId, symbol, runId, source = "manual", model, fallbackModel, binanceMode } = job.data;
   const ctx = await loadAgentContext(userId);
   const ai = {
     ...ctx.ai,
@@ -106,6 +108,16 @@ async function runSuper(job: Job<SuperJobData>): Promise<SuperResult> {
   }
 
   const traceId = await recordTrace(userId, symbol, vote, runId);
+
+  if (source === "scheduler") {
+    const modeLabel = binanceMode ?? ctx.binanceMode;
+    void sendExpoPush(userId, {
+      eventType: "AUTO_RUN",
+      title: `Auto Run · ${symbol} → ${vote.side} (${vote.confidence.toFixed(2)})`,
+      body: `[${modeLabel}] TA ${ta?.side ?? "N/A"} (${ta?.confidence ?? 0}) · Sentiment ${sentiment?.side ?? "N/A"} (${sentiment?.confidence ?? 0})${vote.model ? ` · ${vote.model}` : ""}`,
+      data: { symbol, side: vote.side, confidence: vote.confidence, mode: modeLabel, runId },
+    });
+  }
 
   if (vote.side === "BUY" || vote.side === "SELL") {
     const { executionQueue } = getQueues();

@@ -83,7 +83,8 @@ export async function enqueueAnalysis(
   symbol: string,
   interval = "1h",
   aiOverride?: AnalysisAiOverride,
-  existingRunId?: string
+  existingRunId?: string,
+  source: "manual" | "scheduler" = "manual"
 ) {
   if (!flowProducer) {
     flowProducer = new FlowProducer({ connection: getWorkerConnection() });
@@ -97,6 +98,7 @@ export async function enqueueAnalysis(
     symbol,
     interval,
     runId,
+    source,
     ...(model ? { model } : {}),
     ...(fallbackModel ? { fallbackModel } : {}),
     ...(binanceMode ? { binanceMode } : {}),

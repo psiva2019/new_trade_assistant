@@ -88,6 +88,7 @@ export default function App() {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [refreshing, setRefreshing] = useState(false);
   const inFlightRef = useRef(false);
+  const seenNotifIdsRef = useRef<Set<string> | null>(null);
 
   const palette = getPalette(themeMode);
 
@@ -132,7 +133,7 @@ export default function App() {
     if (!opts?.silent) setRefreshing(true);
     try {
       const balUrl = opts?.forceBalances ? "/api/binance/balances?force=1" : "/api/binance/balances";
-      const [d, p, r, a, b, ap] = await Promise.all([
+      const [d, p, r, a, b, ap, nf] = await Promise.all([
         apiGet("/api/decisions?limit=100"),
         apiGet("/api/positions?limit=50"),
         apiGet("/api/reports?limit=20"),
@@ -149,6 +150,7 @@ export default function App() {
           ok: false,
           error: err?.message ?? "Unavailable",
         })),
+        apiGet("/api/notifications?limit=20").catch(() => ({ notifications: [] })),
       ]);
       setDecisions(d.decisions || []);
       setPositions(p.positions || []);
@@ -156,6 +158,26 @@ export default function App() {
       setAgentPerf(a?.ok ? a : null);
       setBalances(b as BinanceBalances);
       setAutoPickStatus(ap as AutoPickStatus);
+
+      // Fire native iOS local notification banners for newly arrived events (works on free Personal Teams)
+      const incoming: Array<{ id: string; title: string; body: string }> = nf?.notifications || [];
+      if (seenNotifIdsRef.current === null) {
+        seenNotifIdsRef.current = new Set(incoming.map((n) => n.id));
+      } else {
+        for (const item of [...incoming].reverse()) {
+          if (!seenNotifIdsRef.current.has(item.id)) {
+            seenNotifIdsRef.current.add(item.id);
+            void Notifications.scheduleNotificationAsync({
+              content: {
+                title: item.title,
+                body: item.body,
+                sound: "default",
+              },
+              trigger: null,
+            }).catch(() => {});
+          }
+        }
+      }
     } catch (err: any) {
       if (!opts?.silent) {
         Alert.alert("Sync error", err?.message ?? "Could not reach server");

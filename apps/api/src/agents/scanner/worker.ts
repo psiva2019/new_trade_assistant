@@ -279,7 +279,8 @@ async function runScanner(job: Job<ScannerJobData>) {
     pick.symbol,
     interval,
     { model, fallbackModel, binanceMode },
-    runId
+    runId,
+    source
   );
 
   return {

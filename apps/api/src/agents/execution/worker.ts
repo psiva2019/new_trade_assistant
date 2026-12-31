@@ -258,6 +258,7 @@ async function runSpotExecution(
     runId
   );
   void sendExpoPush(userId, {
+    eventType: action === "OPEN_LONG" ? "ENTRY" : "CLOSE",
     title: `[SPOT] ${side} ${symbol}`,
     body: positionNote,
     data: { market: "SPOT", symbol, side, orderId: String(order.orderId ?? "") },
@@ -505,6 +506,7 @@ async function runFuturesExecution(
     runId
   );
   void sendExpoPush(userId, {
+    eventType: isOpen ? "ENTRY" : "CLOSE",
     title: `[FUTURES ${leverage}x] ${side} ${symbol}`,
     body: positionNote,
     data: { market: "FUTURES", symbol, side, leverage, orderId: String(order.orderId ?? "") },
