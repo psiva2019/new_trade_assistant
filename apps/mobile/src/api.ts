@@ -60,8 +60,9 @@ export async function saveFaceIdPref(enabled: boolean) {
   await SecureStore.setItemAsync(FACE_ID_KEY, enabled ? "true" : "false");
 }
 
-function buildHeaders() {
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
+function buildHeaders(hasBody = false) {
+  const headers: Record<string, string> = {};
+  if (hasBody) headers["Content-Type"] = "application/json";
   if (cachedToken) headers.Authorization = `Bearer ${cachedToken}`;
   return headers;
 }
@@ -80,16 +81,17 @@ async function parseError(res: Response) {
 }
 
 export async function apiGet<T = any>(path: string): Promise<T> {
-  const res = await fetch(`${cachedApiUrl}${path}`, { headers: buildHeaders() });
+  const res = await fetch(`${cachedApiUrl}${path}`, { headers: buildHeaders(false) });
   if (!res.ok) throw await parseError(res);
   return res.json() as Promise<T>;
 }
 
 export async function apiPost<T = any>(path: string, body?: unknown): Promise<T> {
+  const hasBody = body !== undefined;
   const res = await fetch(`${cachedApiUrl}${path}`, {
     method: "POST",
-    headers: buildHeaders(),
-    body: body !== undefined ? JSON.stringify(body) : undefined,
+    headers: buildHeaders(hasBody),
+    body: hasBody ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) throw await parseError(res);
   return res.json() as Promise<T>;
@@ -98,7 +100,7 @@ export async function apiPost<T = any>(path: string, body?: unknown): Promise<T>
 export async function apiPut<T = any>(path: string, body: unknown): Promise<T> {
   const res = await fetch(`${cachedApiUrl}${path}`, {
     method: "PUT",
-    headers: buildHeaders(),
+    headers: buildHeaders(true),
     body: JSON.stringify(body),
   });
   if (!res.ok) throw await parseError(res);

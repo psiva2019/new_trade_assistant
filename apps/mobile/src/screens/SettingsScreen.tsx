@@ -261,10 +261,12 @@ export function SettingsScreen({
         <TouchableOpacity
           onPress={async () => {
             try {
-              const res = await apiPost("/api/settings/push-test");
+              const res = await apiPost("/api/settings/push-test", {});
               const parts: string[] = [];
               if (res?.saved) parts.push("in-app banner queued");
               if (res?.ntfySent) parts.push("ntfy push sent");
+              else if (res?.ntfyError) parts.push(`ntfy failed (${res.ntfyError})`);
+              else if (!res?.ntfyConfigured) parts.push("ntfy topic not saved yet — tap Save Changes first");
               if (res?.expoSent) parts.push("Expo push sent");
               Alert.alert("Test Sent", parts.join(" · ") || "Triggered.");
             } catch (err: any) {

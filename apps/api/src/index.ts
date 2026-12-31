@@ -12,6 +12,21 @@ import { dbHealth } from "./db/client";
 
 const app = Fastify({ logger: true });
 
+// Accept empty bodies on requests that send Content-Type: application/json (e.g. mobile POST without payload)
+app.addContentTypeParser("application/json", { parseAs: "string" }, (_req, body, done) => {
+  const raw = typeof body === "string" ? body.trim() : "";
+  if (!raw) {
+    done(null, {});
+    return;
+  }
+  try {
+    done(null, JSON.parse(raw));
+  } catch (err: any) {
+    err.statusCode = 400;
+    done(err, undefined);
+  }
+});
+
 app.get("/health", async () => {
   const [db, redis] = await Promise.all([dbHealth(), redisHealth()]);
   return { status: db.ok && redis.ok ? "ok" : "degraded", db, redis };

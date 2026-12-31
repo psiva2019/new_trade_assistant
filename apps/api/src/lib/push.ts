@@ -19,6 +19,25 @@ export interface SendResult {
   saved: boolean;
   expoSent: boolean;
   ntfySent: boolean;
+  ntfyConfigured: boolean;
+  ntfyError?: string;
+}
+
+/** Parse a bare topic name or full ntfy URL into { baseUrl, topic }. */
+function parseNtfyTarget(raw: string): { baseUrl: string; topic: string } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+    try {
+      const u = new URL(trimmed);
+      const topic = decodeURIComponent(u.pathname.replace(/^\/+|\/+$/g, ""));
+      if (!topic) return null;
+      return { baseUrl: u.origin, topic };
+    } catch {
+      return null;
+    }
+  }
+  return { baseUrl: "https://ntfy.sh", topic: trimmed.replace(/^\/+|\/+$/g, "") };
 }
 
 /**
@@ -30,7 +49,7 @@ export interface SendResult {
  * Never throws so notification errors cannot interrupt trading execution.
  */
 export async function sendExpoPush(userId: string, payload: PushPayload): Promise<SendResult> {
-  const result: SendResult = { saved: false, expoSent: false, ntfySent: false };
+  const result: SendResult = { saved: false, expoSent: false, ntfySent: false, ntfyConfigured: false };
   const eventType = payload.eventType ?? "ENTRY";
 
   try {
@@ -85,28 +104,46 @@ export async function sendExpoPush(userId: string, payload: PushPayload): Promis
     );
   }
 
-  if (ntfyTopic) {
-    const targetUrl = ntfyTopic.startsWith("http://") || ntfyTopic.startsWith("https://")
-      ? ntfyTopic
-      : `https://ntfy.sh/${encodeURIComponent(ntfyTopic)}`;
-    const priority = eventType === "SL_HIT" || eventType === "TP_HIT" ? "4" : "3";
+  const ntfyTarget = ntfyTopic ? parseNtfyTarget(ntfyTopic) : null;
+  if (ntfyTarget) {
+    result.ntfyConfigured = true;
+    const priority = eventType === "SL_HIT" || eventType === "TP_HIT" ? 4 : 3;
+    const tags = [
+      eventType === "TP_HIT"
+        ? "chart_with_upwards_trend"
+        : eventType === "SL_HIT"
+          ? "warning"
+          : "robot",
+    ];
     tasks.push(
-      fetch(targetUrl, {
+      fetch(ntfyTarget.baseUrl, {
         method: "POST",
-        headers: {
-          Title: payload.title,
-          Priority: priority,
-          Tags: eventType === "TP_HIT" ? "chart_with_upwards_trend" : eventType === "SL_HIT" ? "warning" : "robot",
-        },
-        body: payload.body,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          topic: ntfyTarget.topic,
+          title: payload.title,
+          message: payload.body,
+          priority,
+          tags,
+        }),
         signal: AbortSignal.timeout(8000),
       })
-        .then((res) => {
-          if (res.ok) result.ntfySent = true;
-          else console.warn(`[notify] ntfy failed (${res.status})`);
+        .then(async (res) => {
+          if (res.ok) {
+            result.ntfySent = true;
+          } else {
+            const errText = await res.text().catch(() => "");
+            result.ntfyError = `ntfy HTTP ${res.status}${errText ? `: ${errText.slice(0, 120)}` : ""}`;
+            console.warn(`[notify] ntfy failed: ${result.ntfyError}`);
+          }
         })
-        .catch((err: any) => console.warn(`[notify] ntfy error: ${err?.message ?? err}`))
+        .catch((err: any) => {
+          result.ntfyError = String(err?.message ?? err);
+          console.warn(`[notify] ntfy error: ${result.ntfyError}`);
+        })
     );
+  } else if (ntfyTopic) {
+    result.ntfyError = "Invalid ntfy topic or URL format";
   }
 
   if (tasks.length > 0) {
