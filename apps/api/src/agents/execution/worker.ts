@@ -98,13 +98,43 @@ async function runSpotExecution(
   const minQty = Number(lot?.minQty ?? 0);
   const minNotional = Number(notional?.minNotional ?? 10);
 
-  const rawQty =
+  let bumpedToMinNotional = false;
+  let targetNotional = freeUsdt * (ctx.risk.maxAllocationPct / 100);
+  if (action === "OPEN_LONG" && targetNotional < minNotional) {
+    const safeMin = minNotional * 1.02;
+    if (freeUsdt >= safeMin) {
+      targetNotional = safeMin;
+      bumpedToMinNotional = true;
+    } else if (freeUsdt >= minNotional) {
+      targetNotional = freeUsdt;
+      bumpedToMinNotional = true;
+    } else {
+      return skip(`Free balance ${freeUsdt.toFixed(2)} USDT below minimum notional ${minNotional} USDT`);
+    }
+  }
+
+  let rawQty =
     action === "OPEN_LONG"
-      ? (freeUsdt * (ctx.risk.maxAllocationPct / 100)) / price
+      ? targetNotional / price
       : Math.min(Number(existing.quantity), freeBase);
 
-  const quantity = roundDownToStep(rawQty, stepSize);
-  const qtyNum = Number(quantity);
+  let quantity = roundDownToStep(rawQty, stepSize);
+  let qtyNum = Number(quantity);
+
+  // If rounding down to stepSize dropped just under minNotional, bump by 1 step if balance allows
+  const stepNum = Number(stepSize);
+  if (
+    action === "OPEN_LONG" &&
+    Number.isFinite(stepNum) &&
+    stepNum > 0 &&
+    qtyNum * price < minNotional &&
+    (qtyNum + stepNum) * price <= freeUsdt
+  ) {
+    qtyNum = qtyNum + stepNum;
+    quantity = qtyNum.toFixed(decimalsFromStep(stepSize));
+    bumpedToMinNotional = true;
+  }
+
   if (!Number.isFinite(qtyNum) || qtyNum <= 0 || qtyNum < minQty) {
     return skip(`Quantity ${quantity} below minimum ${minQty}`);
   }
@@ -146,13 +176,16 @@ async function runSpotExecution(
     positionNote = `closed SPOT LONG ${closedQty} @ ${avgPrice.toFixed(2)} pnl=${pnl.toFixed(2)} USDT`;
   }
 
+  const allocNote = bumpedToMinNotional
+    ? ` (bumped to min notional ${notionalValue.toFixed(2)} USDT)`
+    : "";
   await markTraceExecuted(userId, symbol, traceId);
   await recordExecutionTrace(
     userId,
     symbol,
     side,
     confidence,
-    `[SPOT] Order ${order.orderId} ${order.status ?? "NEW"}: ${positionNote}. Risk: alloc ${ctx.risk.maxAllocationPct}% SL ${ctx.risk.slPct}% TP ${ctx.risk.tpPct}%. ${reasoning}`,
+    `[SPOT] Order ${order.orderId} ${order.status ?? "NEW"}: ${positionNote}${allocNote}. Risk: alloc ${ctx.risk.maxAllocationPct}% SL ${ctx.risk.slPct}% TP ${ctx.risk.tpPct}%. ${reasoning}`,
     runId
   );
   void sendExpoPush(userId, {
@@ -211,6 +244,8 @@ async function runFuturesExecution(
   if (!Number.isFinite(price) || price <= 0) return skip("No valid futures price available");
 
   let rawQty: number;
+  let maxNotionalAvailable = Infinity;
+  let bumpedToMinNotional = false;
   if (isOpen) {
     const fBalances = await ctx.binance.futuresBalance();
     const usdt = (Array.isArray(fBalances) ? fBalances : []).find((b) => b.asset === "USDT");
@@ -228,8 +263,23 @@ async function runFuturesExecution(
       }
     }
     const marginUsdt = available * (ctx.risk.maxAllocationPct / 100);
-    const notional = marginUsdt * leverage;
-    rawQty = notional / price;
+    maxNotionalAvailable = available * leverage;
+    let targetNotional = marginUsdt * leverage;
+    if (targetNotional < minNotional) {
+      const safeMin = minNotional * 1.02;
+      if (maxNotionalAvailable >= safeMin) {
+        targetNotional = safeMin;
+        bumpedToMinNotional = true;
+      } else if (maxNotionalAvailable >= minNotional) {
+        targetNotional = maxNotionalAvailable;
+        bumpedToMinNotional = true;
+      } else {
+        return skip(
+          `Futures available notional ${maxNotionalAvailable.toFixed(2)} USDT below minimum ${minNotional} USDT`
+        );
+      }
+    }
+    rawQty = targetNotional / price;
   } else {
     // Close tracked position quantity (capped to live exchange size if available)
     rawQty = Number(existing.quantity);
@@ -252,8 +302,20 @@ async function runFuturesExecution(
     }
   }
 
-  const quantity = roundDownToStep(rawQty, stepSize);
-  const qtyNum = Number(quantity);
+  let quantity = roundDownToStep(rawQty, stepSize);
+  let qtyNum = Number(quantity);
+  const stepNum = Number(stepSize);
+  if (
+    isOpen &&
+    Number.isFinite(stepNum) &&
+    stepNum > 0 &&
+    qtyNum * price < minNotional &&
+    (qtyNum + stepNum) * price <= maxNotionalAvailable
+  ) {
+    qtyNum = qtyNum + stepNum;
+    quantity = qtyNum.toFixed(decimalsFromStep(stepSize));
+    bumpedToMinNotional = true;
+  }
   if (!Number.isFinite(qtyNum) || qtyNum <= 0 || qtyNum < minQty) {
     return skip(`Quantity ${quantity} below futures minimum ${minQty}`);
   }
@@ -343,13 +405,16 @@ async function runFuturesExecution(
     positionNote = `closed FUTURES ${existing.side} ${closedQty} @ ${avgPrice.toFixed(2)} pnl=${pnl.toFixed(2)} USDT`;
   }
 
+  const allocNote = bumpedToMinNotional
+    ? ` (bumped to min notional ${notionalValue.toFixed(2)} USDT)`
+    : "";
   await markTraceExecuted(userId, symbol, traceId);
   await recordExecutionTrace(
     userId,
     symbol,
     side,
     confidence,
-    `[FUTURES] Order ${order.orderId} ${order.status ?? "NEW"}: ${positionNote}. Risk: alloc ${ctx.risk.maxAllocationPct}% lev ${leverage}x SL ${ctx.risk.slPct}% TP ${ctx.risk.tpPct}%. ${reasoning}`,
+    `[FUTURES] Order ${order.orderId} ${order.status ?? "NEW"}: ${positionNote}${allocNote}. Risk: alloc ${ctx.risk.maxAllocationPct}% lev ${leverage}x SL ${ctx.risk.slPct}% TP ${ctx.risk.tpPct}%. ${reasoning}`,
     runId
   );
   void sendExpoPush(userId, {

@@ -30,7 +30,10 @@ const EXCLUDED_BASE = new Set([
 
 const FALLBACK_CANDIDATES = [
   "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "ADAUSDT", "DOGEUSDT", "LINKUSDT",
+  "AVAXUSDT", "LTCUSDT", "TRXUSDT", "UNIUSDT", "ATOMUSDT", "NEARUSDT",
 ];
+
+const COOLDOWN_MINUTES = 60;
 
 function isTradableSpotUsdt(symbol: string): boolean {
   if (!symbol.endsWith("USDT") || symbol.length <= 4) return false;
@@ -70,9 +73,9 @@ async function fetchCandidatesFromBinance(
     });
   }
 
-  // Prefer high liquidity pairs; keep top 12 by 24h quote volume
+  // Prefer high liquidity pairs; keep top 20 by 24h quote volume so exclusions still leave fresh options
   filtered.sort((a, b) => b.quoteVolumeM - a.quoteVolumeM);
-  return filtered.slice(0, 12);
+  return filtered.slice(0, 20);
 }
 
 async function runScanner(job: Job<ScannerJobData>) {
@@ -112,6 +115,21 @@ async function runScanner(job: Job<ScannerJobData>) {
     };
   }
 
+  // Query recently picked coins (last 60m) so auto-pick rotates instead of repeating the same coin
+  const recentRows = (await query(
+    `SELECT symbol, MAX(created_at) AS last_scanned_at
+     FROM decision_traces
+     WHERE user_id = $1
+       AND agent = 'scanner'
+       AND created_at >= NOW() - ($2::int * INTERVAL '1 minute')
+     GROUP BY symbol`,
+    [userId, COOLDOWN_MINUTES]
+  )) as any[];
+  const recentMap = new Map<string, number>();
+  for (const r of recentRows) {
+    recentMap.set(String(r.symbol), new Date(r.last_scanned_at).getTime());
+  }
+
   let candidates: CandidateMetric[] = [];
   let marketSource = "binance";
   try {
@@ -120,24 +138,73 @@ async function runScanner(job: Job<ScannerJobData>) {
     marketSource = `fallback (${err?.message ?? "Binance unavailable"})`;
   }
 
+  // Strictly exclude any coin that currently has an open position (Spot or Futures) until closed (TP/SL/sell)
+  const excludedOpen: string[] = [];
+  const excludedCooldown: string[] = [];
+  const withoutOpen = candidates.filter((c) => {
+    if (openSymbols.has(c.symbol)) {
+      excludedOpen.push(c.symbol);
+      return false;
+    }
+    return true;
+  });
+
+  // Also exclude coins scanned within the cooldown window; if all are on cooldown, pick the least-recently scanned
+  let eligible = withoutOpen.filter((c) => {
+    if (recentMap.has(c.symbol)) {
+      excludedCooldown.push(c.symbol);
+      return false;
+    }
+    return true;
+  });
+  let rotatedFromCooldown = false;
+  if (eligible.length === 0 && withoutOpen.length > 0) {
+    eligible = [...withoutOpen].sort(
+      (a, b) => (recentMap.get(a.symbol) ?? 0) - (recentMap.get(b.symbol) ?? 0)
+    ).slice(0, 6);
+    rotatedFromCooldown = true;
+  }
+
+  const filterNoteParts: string[] = [];
+  if (excludedOpen.length > 0) {
+    filterNoteParts.push(`excluded open: ${excludedOpen.join(", ")}`);
+  }
+  if (excludedCooldown.length > 0) {
+    filterNoteParts.push(
+      rotatedFromCooldown
+        ? `all on ${COOLDOWN_MINUTES}m cooldown (rotated to least recent)`
+        : `cooldown (${COOLDOWN_MINUTES}m): ${excludedCooldown.join(", ")}`
+    );
+  }
+  const filterNote = filterNoteParts.length > 0 ? ` [${filterNoteParts.join("; ")}]` : "";
+
   let pick: CoinPick;
-  if (candidates.length > 0) {
-    const table = candidates
+  if (eligible.length > 0) {
+    const pool = eligible.slice(0, 12);
+    const table = pool
       .map(
         (c) =>
-          `${c.symbol}: price=${c.price}, 24h=${c.changePct24h >= 0 ? "+" : ""}${c.changePct24h.toFixed(2)}%, vol=$${c.quoteVolumeM.toFixed(1)}M, range=${c.rangePct24h.toFixed(2)}%, open=${c.hasOpenPosition ? "yes" : "no"}`
+          `${c.symbol}: price=${c.price}, 24h=${c.changePct24h >= 0 ? "+" : ""}${c.changePct24h.toFixed(2)}%, vol=$${c.quoteVolumeM.toFixed(1)}M, range=${c.rangePct24h.toFixed(2)}%`
       )
       .join("\n");
     const prompt = [
       `Select the single best USDT coin for ${interval} short-term trading analysis from these top liquid Binance spot pairs:`,
       table,
+      openSymbols.size > 0
+        ? `Already open (excluded until closed by TP/SL/SELL): ${Array.from(openSymbols).join(", ")}.`
+        : "",
+      excludedCooldown.length > 0
+        ? `Recently scanned in last ${COOLDOWN_MINUTES}m (${rotatedFromCooldown ? "prioritize least-recently scanned" : "already excluded"}): ${excludedCooldown.join(", ")}.`
+        : "",
       `Prefer strong liquidity, clear momentum or meaningful volatility range, and avoid chasing extreme vertical spikes. Mention why this coin beats the alternatives.`,
       `Reply with JSON only.`,
-    ].join("\n");
+    ]
+      .filter(Boolean)
+      .join("\n");
 
     pick = await aiPickCoin(
       ai,
-      candidates.map((c) => c.symbol),
+      pool.map((c) => c.symbol),
       prompt,
       {
         retry: {
@@ -148,16 +215,30 @@ async function runScanner(job: Job<ScannerJobData>) {
       }
     );
   } else {
+    // Fallback list: still strictly exclude open positions and apply cooldown rotation
+    const fbNoOpen = FALLBACK_CANDIDATES.filter((s) => !openSymbols.has(s));
+    if (fbNoOpen.length === 0) {
+      await query(
+        "INSERT INTO decision_traces (user_id, run_id, symbol, side, agent, confidence, reasoning) VALUES ($1, $2, 'MARKET', 'HOLD', 'scanner', 0, $3)",
+        [userId, runId, `Skipped auto-pick: all candidate coins already have open positions (${Array.from(openSymbols).join(", ")})`]
+      );
+      return { agent: "scanner", skipped: true, reason: "all candidates open" };
+    }
+    const fbEligible = fbNoOpen.filter((s) => !recentMap.has(s));
+    const fbPool = fbEligible.length > 0
+      ? fbEligible
+      : [...fbNoOpen].sort((a, b) => (recentMap.get(a) ?? 0) - (recentMap.get(b) ?? 0));
+
     const prompt = [
       `Live Binance 24h ticker data was unavailable (${marketSource}).`,
-      `Choose the single best liquid major USDT pair to analyze next on ${interval} candles from: ${FALLBACK_CANDIDATES.join(", ")}.`,
+      `Choose the single best liquid major USDT pair to analyze next on ${interval} candles from: ${fbPool.join(", ")}.`,
       openSymbols.size > 0
-        ? `User currently has open positions in: ${Array.from(openSymbols).join(", ")}.`
+        ? `Open positions (excluded until closed): ${Array.from(openSymbols).join(", ")}.`
         : "User currently has no open positions.",
       `Reply with JSON only.`,
     ].join("\n");
 
-    pick = await aiPickCoin(ai, FALLBACK_CANDIDATES, prompt, {
+    pick = await aiPickCoin(ai, fbPool, prompt, {
       retry: {
         maxRetries: 3,
         baseDelayMs: 2000,
@@ -168,8 +249,8 @@ async function runScanner(job: Job<ScannerJobData>) {
 
   const note =
     marketSource === "binance"
-      ? `Selected ${pick.symbol} from ${candidates.length} liquid USDT pairs. ${pick.reasoning}`
-      : `Selected ${pick.symbol} (${marketSource}). ${pick.reasoning}`;
+      ? `Selected ${pick.symbol} from ${eligible.length} eligible USDT pairs${filterNote}. ${pick.reasoning}`
+      : `Selected ${pick.symbol} (${marketSource})${filterNote}. ${pick.reasoning}`;
 
   await query(
     `INSERT INTO decision_traces
