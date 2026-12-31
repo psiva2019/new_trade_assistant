@@ -3,6 +3,7 @@ import { z } from "zod";
 import { authenticate } from "../../middleware/auth";
 import { query } from "../../db/client";
 import { enqueueAnalysis, enqueueAutoAnalysis } from "../../bull/queues";
+import { loadAgentContext } from "../../agents/context";
 
 const AnalyzeSchema = z.object({
   symbol: z
@@ -167,22 +168,102 @@ export function agentRoutes(app: FastifyInstance, prefix = "") {
          FROM positions WHERE user_id = $1 ORDER BY opened_at DESC LIMIT $2`,
         [userId, limit]
       )) as any[];
+
+      const hasOpenSpot = rows.some((r) => r.status === "open" && (r.market ?? "SPOT") === "SPOT");
+      const hasOpenFutures = rows.some((r) => r.status === "open" && r.market === "FUTURES");
+
+      let spotPrices: Map<string, number> | null = null;
+      let futuresRisks: Map<string, any> | null = null;
+
+      if (hasOpenSpot || hasOpenFutures) {
+        try {
+          const ctx = await loadAgentContext(userId);
+          const [spotRes, futRes] = await Promise.allSettled([
+            hasOpenSpot ? ctx.binance.spotTickerPrice() : Promise.resolve(null),
+            hasOpenFutures ? ctx.binance.futuresPositionRisk() : Promise.resolve(null),
+          ]);
+          if (spotRes.status === "fulfilled" && Array.isArray(spotRes.value)) {
+            spotPrices = new Map();
+            for (const item of spotRes.value) {
+              const p = Number(item?.price);
+              if (item?.symbol && Number.isFinite(p) && p > 0) {
+                spotPrices.set(String(item.symbol), p);
+              }
+            }
+          }
+          if (futRes.status === "fulfilled" && Array.isArray(futRes.value)) {
+            futuresRisks = new Map();
+            for (const r of futRes.value) {
+              if (r?.symbol && Math.abs(Number(r?.positionAmt ?? 0)) > 0) {
+                futuresRisks.set(String(r.symbol), r);
+              }
+            }
+          }
+        } catch {
+          // Graceful fallback to DB values if Binance unavailable
+        }
+      }
+
       return reply.send({
-        positions: rows.map((r) => ({
-          id: r.id,
-          market: r.market ?? "SPOT",
-          symbol: r.symbol,
-          side: r.side,
-          entryPrice: Number(r.entry_price),
-          quantity: Number(r.quantity),
-          leverage: Number(r.leverage),
-          slPrice: r.sl_price !== null ? Number(r.sl_price) : null,
-          tpPrice: r.tp_price !== null ? Number(r.tp_price) : null,
-          status: r.status,
-          pnl: Number(r.pnl),
-          openedAt: r.opened_at,
-          closedAt: r.closed_at,
-        })),
+        positions: rows.map((r) => {
+          const market: "SPOT" | "FUTURES" = r.market === "FUTURES" ? "FUTURES" : "SPOT";
+          const entryPrice = Number(r.entry_price);
+          const quantity = Number(r.quantity);
+          const leverage = Number(r.leverage) || 1;
+          let pnl = Number(r.pnl);
+          let markPrice: number | null = null;
+          let unrealizedPnl: number | null = null;
+          let unrealizedPct: number | null = null;
+          let pnlSource: "binance" | "db" = "db";
+
+          if (r.status === "open") {
+            if (market === "FUTURES" && futuresRisks?.has(r.symbol)) {
+              const live = futuresRisks.get(r.symbol);
+              const mp = Number(live?.markPrice);
+              const up = Number(live?.unRealizedProfit);
+              const liveEntry = Number(live?.entryPrice);
+              const liveQty = Math.abs(Number(live?.positionAmt ?? quantity));
+              if (Number.isFinite(mp) && mp > 0) markPrice = mp;
+              if (Number.isFinite(up)) {
+                unrealizedPnl = up;
+                pnl = up;
+                pnlSource = "binance";
+                const notional = (Number.isFinite(liveEntry) && liveEntry > 0 ? liveEntry : entryPrice) * liveQty;
+                const margin = leverage > 0 ? notional / leverage : notional;
+                if (margin > 0) unrealizedPct = (up / margin) * 100;
+              }
+            } else if (market === "SPOT" && spotPrices?.has(r.symbol)) {
+              const mp = spotPrices.get(r.symbol)!;
+              markPrice = mp;
+              unrealizedPnl = (mp - entryPrice) * quantity;
+              pnl = unrealizedPnl;
+              pnlSource = "binance";
+              if (entryPrice > 0) {
+                unrealizedPct = ((mp - entryPrice) / entryPrice) * 100;
+              }
+            }
+          }
+
+          return {
+            id: r.id,
+            market,
+            symbol: r.symbol,
+            side: r.side,
+            entryPrice,
+            markPrice,
+            quantity,
+            leverage,
+            slPrice: r.sl_price !== null ? Number(r.sl_price) : null,
+            tpPrice: r.tp_price !== null ? Number(r.tp_price) : null,
+            status: r.status,
+            pnl,
+            unrealizedPnl,
+            unrealizedPct,
+            pnlSource,
+            openedAt: r.opened_at,
+            closedAt: r.closed_at,
+          };
+        }),
       });
     }
   );

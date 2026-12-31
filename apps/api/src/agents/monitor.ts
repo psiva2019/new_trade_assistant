@@ -86,17 +86,35 @@ export async function monitorOpenPositions(): Promise<void> {
             continue;
           }
 
-          // Determine actual exit price from recent Spot SELL trade, falling back to ticker price
+          // Determine actual exit price & USDT commission from Spot SELL fills (weighted avg)
           let exitPrice = entryPrice;
+          let exitFeeUsdt = 0;
+          let exitQtyTotal = quantity;
           try {
-            const trades = await ctx.binance.spotMyTrades(symbol, 10);
             const openedMs = new Date(pos.opened_at).getTime();
+            const trades = await ctx.binance.spotMyTrades(symbol, 50, Math.max(0, openedMs - 5000));
             const sells = (Array.isArray(trades) ? trades : []).filter(
               (t) => t?.isBuyer === false && Number(t?.time ?? 0) >= openedMs - 5000
             );
             if (sells.length > 0) {
-              const latest = sells[sells.length - 1];
-              exitPrice = Number(latest.price);
+              let sumQty = 0;
+              let sumQuote = 0;
+              for (const t of sells) {
+                const q = Number(t?.qty ?? 0);
+                const p = Number(t?.price ?? 0);
+                if (q > 0 && p > 0) {
+                  sumQty += q;
+                  sumQuote += q * p;
+                }
+                if (String(t?.commissionAsset ?? "").toUpperCase() === "USDT") {
+                  const fee = Number(t?.commission ?? 0);
+                  if (Number.isFinite(fee)) exitFeeUsdt += fee;
+                }
+              }
+              if (sumQty > 0 && sumQuote > 0) {
+                exitPrice = sumQuote / sumQty;
+                exitQtyTotal = Math.min(quantity, sumQty);
+              }
             } else {
               const ticker = await ctx.binance.get<{ price: string }>("/api/v3/ticker/price", { symbol });
               exitPrice = Number(ticker.price);
@@ -105,7 +123,7 @@ export async function monitorOpenPositions(): Promise<void> {
             // Keep entryPrice fallback if price fetch fails
           }
 
-          const pnl = (exitPrice - entryPrice) * quantity;
+          const pnl = (exitPrice - entryPrice) * exitQtyTotal - exitFeeUsdt;
           const { eventType, label } = classifyExit("LONG", exitPrice, entryPrice, slPrice, tpPrice);
 
           await query(
@@ -137,16 +155,34 @@ export async function monitorOpenPositions(): Promise<void> {
           let exitPrice = entryPrice;
           let realizedPnl: number | null = null;
           try {
-            const trades = await ctx.binance.futuresUserTrades(symbol, 10);
             const openedMs = new Date(pos.opened_at).getTime();
+            const trades = await ctx.binance.futuresUserTrades(symbol, 50, Math.max(0, openedMs - 5000));
             const exitSide = side === "LONG" ? "SELL" : "BUY";
             const closes = (Array.isArray(trades) ? trades : []).filter(
               (t) => t?.side === exitSide && Number(t?.time ?? 0) >= openedMs - 5000
             );
             if (closes.length > 0) {
-              const latest = closes[closes.length - 1];
-              exitPrice = Number(latest.price);
-              const rp = closes.reduce((acc, t) => acc + Number(t.realizedPnl ?? 0), 0);
+              let sumQty = 0;
+              let sumQuote = 0;
+              let grossRealized = 0;
+              let feesUsdt = 0;
+              for (const t of closes) {
+                const q = Number(t?.qty ?? 0);
+                const p = Number(t?.price ?? 0);
+                if (q > 0 && p > 0) {
+                  sumQty += q;
+                  sumQuote += q * p;
+                }
+                grossRealized += Number(t?.realizedPnl ?? 0);
+                if (String(t?.commissionAsset ?? "").toUpperCase() === "USDT") {
+                  const fee = Number(t?.commission ?? 0);
+                  if (Number.isFinite(fee)) feesUsdt += fee;
+                }
+              }
+              if (sumQty > 0 && sumQuote > 0) {
+                exitPrice = sumQuote / sumQty;
+              }
+              const rp = grossRealized - feesUsdt;
               if (Number.isFinite(rp)) realizedPnl = rp;
             } else {
               const ticker = await ctx.binance.futuresPrice(symbol);

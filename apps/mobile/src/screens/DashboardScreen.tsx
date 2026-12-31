@@ -18,6 +18,7 @@ import {
   type ActiveRun,
   type AutoPickStatus,
   type BinanceBalances,
+  type BinancePnl,
   type Decision,
   type DecisionRun,
   DEFAULT_USDT_SYMBOLS,
@@ -39,6 +40,7 @@ interface Props {
   positions: Position[];
   reports: Report[];
   balances: BinanceBalances | null;
+  livePnl: BinancePnl | null;
   autoPickStatus: AutoPickStatus | null;
   refreshing: boolean;
   hasRunningRuns: boolean;
@@ -57,6 +59,7 @@ export function DashboardScreen({
   positions,
   reports,
   balances,
+  livePnl,
   autoPickStatus,
   refreshing,
   hasRunningRuns,
@@ -107,7 +110,10 @@ export function DashboardScreen({
   }, [symbols, symbolQuery]);
 
   const effectiveMode = selectedMode || balances?.binanceMode || "SPOT";
-  const totalPnl = reports.reduce((acc, r) => acc + r.pnl4h, 0);
+  const totalPnl =
+    livePnl?.ok && typeof livePnl.totalNetPnl === "number"
+      ? livePnl.totalNetPnl
+      : positions.reduce((acc, p) => acc + (Number.isFinite(p.pnl) ? p.pnl : 0), 0);
 
   const sideColor = (side: string) =>
     side === "BUY" || side === "LONG"
@@ -454,10 +460,20 @@ export function DashboardScreen({
           <Text style={[styles.kpiValue, { color: palette.text }]}>{positions.filter((p) => p.status === "open").length}</Text>
         </View>
         <View style={[styles.kpiCard, { backgroundColor: palette.surface, borderColor: palette.border }]}>
-          <Text style={[styles.tinyLabel, { color: palette.textSubtle }]}>Interval PnL</Text>
+          <Text style={[styles.tinyLabel, { color: palette.textSubtle }]}>
+            {livePnl?.ok ? "Net PnL (Binance)" : "Net PnL"}
+          </Text>
           <Text style={[styles.kpiValue, { color: totalPnl >= 0 ? palette.success : palette.danger }]}>
+            {totalPnl >= 0 ? "+" : ""}
             {totalPnl.toFixed(2)}
           </Text>
+          {livePnl?.ok && livePnl.realized && (
+            <Text style={{ fontSize: 9, color: palette.textSubtle, marginTop: 2 }}>
+              24h {livePnl.realized.today24h >= 0 ? "+" : ""}
+              {livePnl.realized.today24h.toFixed(2)} · uPnL {(livePnl.unrealizedPnl ?? 0) >= 0 ? "+" : ""}
+              {(livePnl.unrealizedPnl ?? 0).toFixed(2)}
+            </Text>
+          )}
         </View>
         <View style={[styles.kpiCard, { backgroundColor: palette.surface, borderColor: palette.border }]}>
           <Text style={[styles.tinyLabel, { color: palette.textSubtle }]}>Decisions</Text>
@@ -523,6 +539,42 @@ export function DashboardScreen({
             Total Balance: {fmtUsdt(balances?.totalBalance)}
           </Text>
         </View>
+        {livePnl?.ok && livePnl.realized && (
+          <View style={{ marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: palette.border, gap: 6 }}>
+            <View style={styles.rowBetween}>
+              <Text style={[styles.tinyLabel, { color: palette.textSubtle }]}>Live Binance PnL</Text>
+              <Text style={{ fontSize: 10, fontWeight: "700", color: palette.success }}>
+                {livePnl.source === "binance" ? "Binance Live" : livePnl.source === "binance+db" ? "Binance + DB" : "DB"}
+              </Text>
+            </View>
+            <View style={styles.balanceRow}>
+              <View style={[styles.balCard, { backgroundColor: palette.surfaceAlt, borderColor: palette.border }]}>
+                <Text style={[styles.tinyLabel, { color: palette.textSubtle }]}>Open uPnL</Text>
+                <Text style={{ fontSize: 13, fontWeight: "800", color: (livePnl.unrealizedPnl ?? 0) >= 0 ? palette.success : palette.danger }}>
+                  {(livePnl.unrealizedPnl ?? 0) >= 0 ? "+" : ""}
+                  {(livePnl.unrealizedPnl ?? 0).toFixed(2)}
+                </Text>
+              </View>
+              <View style={[styles.balCard, { backgroundColor: palette.surfaceAlt, borderColor: palette.border }]}>
+                <Text style={[styles.tinyLabel, { color: palette.textSubtle }]}>7d Realized</Text>
+                <Text style={{ fontSize: 13, fontWeight: "800", color: livePnl.realized.days7 >= 0 ? palette.success : palette.danger }}>
+                  {livePnl.realized.days7 >= 0 ? "+" : ""}
+                  {livePnl.realized.days7.toFixed(2)}
+                </Text>
+              </View>
+              <View style={[styles.balCard, { backgroundColor: palette.surfaceAlt, borderColor: palette.border }]}>
+                <Text style={[styles.tinyLabel, { color: palette.textSubtle }]}>30d Realized</Text>
+                <Text style={{ fontSize: 13, fontWeight: "800", color: livePnl.realized.days30 >= 0 ? palette.success : palette.danger }}>
+                  {livePnl.realized.days30 >= 0 ? "+" : ""}
+                  {livePnl.realized.days30.toFixed(2)}
+                </Text>
+              </View>
+            </View>
+            <Text style={{ fontSize: 10, color: palette.textSubtle }}>
+              Fees+Funding (30d): {(livePnl.realized.futures.fees30d + livePnl.realized.futures.funding30d + livePnl.realized.spot.fees30d).toFixed(2)} USDT
+            </Text>
+          </View>
+        )}
       </View>
 
       {/* Recent Decisions (first, above Positions) */}
@@ -716,6 +768,8 @@ export function DashboardScreen({
           <View style={{ gap: 8 }}>
             {positions.map((p) => {
               const market = p.market === "FUTURES" ? "FUTURES" : "SPOT";
+              const isOpen = p.status === "open";
+              const displayPnl = isOpen && typeof p.unrealizedPnl === "number" ? p.unrealizedPnl : p.pnl;
               return (
                 <View
                   key={p.id}
@@ -739,19 +793,34 @@ export function DashboardScreen({
                         {p.side} {p.leverage ?? 1}x
                       </Text>
                     </View>
-                    <Text
-                      style={{
-                        fontSize: 13,
-                        fontWeight: "800",
-                        color: p.pnl >= 0 ? palette.success : palette.danger,
-                      }}
-                    >
-                      {p.pnl >= 0 ? "+" : ""}
-                      {p.pnl.toFixed(2)}
-                    </Text>
+                    <View style={{ alignItems: "flex-end" }}>
+                      <Text
+                        style={{
+                          fontSize: 13,
+                          fontWeight: "800",
+                          color: displayPnl >= 0 ? palette.success : palette.danger,
+                        }}
+                      >
+                        {displayPnl >= 0 ? "+" : ""}
+                        {displayPnl.toFixed(2)}
+                        {isOpen && p.pnlSource === "binance" ? " •" : ""}
+                      </Text>
+                      {isOpen && typeof p.unrealizedPct === "number" && (
+                        <Text
+                          style={{
+                            fontSize: 10,
+                            color: p.unrealizedPct >= 0 ? palette.success : palette.danger,
+                          }}
+                        >
+                          {p.unrealizedPct >= 0 ? "+" : ""}
+                          {p.unrealizedPct.toFixed(2)}%
+                        </Text>
+                      )}
+                    </View>
                   </View>
                   <Text style={{ fontSize: 11, color: palette.textSubtle, marginTop: 4 }}>
-                    Entry {p.entryPrice.toFixed(2)} · Qty {p.quantity.toFixed(6)} · {p.status}
+                    Entry {p.entryPrice.toFixed(2)}
+                    {p.markPrice != null ? ` · Mark ${p.markPrice.toFixed(2)}` : ""} · Qty {p.quantity.toFixed(6)} · {p.status}
                   </Text>
                   <Text style={{ fontSize: 11, color: palette.textSubtle, marginTop: 2 }}>
                     SL {p.slPrice !== null ? p.slPrice.toFixed(2) : "—"} · TP{" "}

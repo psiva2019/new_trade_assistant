@@ -48,14 +48,57 @@ export interface Position {
   symbol: string;
   side: string;
   entryPrice: number;
+  markPrice?: number | null;
   quantity: number;
   leverage: number;
   slPrice: number | null;
   tpPrice: number | null;
   status: string;
   pnl: number;
+  unrealizedPnl?: number | null;
+  unrealizedPct?: number | null;
+  pnlSource?: "binance" | "db";
   openedAt: string;
   closedAt: string | null;
+}
+
+export interface BinancePnl {
+  ok: boolean;
+  testnet?: boolean;
+  binanceMode?: "SPOT" | "FUTURES" | "BOTH";
+  asset?: string;
+  source?: "binance" | "binance+db" | "db";
+  unrealizedPnl?: number;
+  spotUnrealizedPnl?: number | null;
+  futuresUnrealizedPnl?: number | null;
+  realized?: {
+    today24h: number;
+    days7: number;
+    days30: number;
+    spot: {
+      today24h: number;
+      days7: number;
+      days30: number;
+      allTime: number;
+      fees30d: number;
+      fromBinance: boolean;
+    };
+    futures: {
+      today24h: number;
+      days7: number;
+      days30: number;
+      grossRealized30d: number;
+      fees30d: number;
+      funding30d: number;
+      trades30d: number;
+      fromBinance: boolean;
+    };
+  };
+  totalNetPnl?: number;
+  spotError?: string | null;
+  futuresError?: string | null;
+  updatedAt?: string;
+  error?: string;
 }
 
 export interface Report {

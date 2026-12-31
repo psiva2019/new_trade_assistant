@@ -14,10 +14,29 @@ async function runReporter() {
     const userId = row.user_id as string;
     try {
       const ctx = await loadAgentContext(userId);
-      const account = await ctx.binance.account();
-      const balances: any[] = account.balances || [];
-      const usdt = balances.find((b) => b.asset === "USDT");
-      const balance = Number(usdt?.free ?? 0) + Number(usdt?.locked ?? 0);
+      const [spotRes, futBalRes, futRiskRes] = await Promise.allSettled([
+        ctx.binance.account(),
+        ctx.binance.futuresBalance(),
+        ctx.binance.futuresPositionRisk(),
+      ]);
+
+      let balance = 0;
+      if (spotRes.status === "fulfilled") {
+        const balances: any[] = spotRes.value?.balances || [];
+        const usdt = balances.find((b) => b.asset === "USDT");
+        balance += Number(usdt?.free ?? 0) + Number(usdt?.locked ?? 0);
+      }
+      if (futBalRes.status === "fulfilled") {
+        const items: any[] = Array.isArray(futBalRes.value) ? futBalRes.value : [];
+        const usdt = items.find((b) => b.asset === "USDT");
+        const walletBal = Number(usdt?.balance ?? 0);
+        let unPnl = Number(usdt?.crossUnPnl ?? 0);
+        if (futRiskRes.status === "fulfilled" && Array.isArray(futRiskRes.value)) {
+          const sum = futRiskRes.value.reduce((acc, r) => acc + Number(r?.unRealizedProfit ?? 0), 0);
+          if (Number.isFinite(sum)) unPnl = sum;
+        }
+        balance += walletBal + (Number.isFinite(unPnl) ? unPnl : 0);
+      }
 
       const openRows = (await query(
         "SELECT COUNT(*)::int AS n FROM positions WHERE user_id = $1 AND status = 'open'",

@@ -55,6 +55,7 @@ import {
   type AgentPerformance,
   type AutoPickStatus,
   type BinanceBalances,
+  type BinancePnl,
   type Decision,
   groupDecisionsIntoRuns,
   isRunComplete,
@@ -82,6 +83,7 @@ export default function App() {
   const [positions, setPositions] = useState<Position[]>([]);
   const [reports, setReports] = useState<Report[]>([]);
   const [balances, setBalances] = useState<BinanceBalances | null>(null);
+  const [livePnl, setLivePnl] = useState<BinancePnl | null>(null);
   const [autoPickStatus, setAutoPickStatus] = useState<AutoPickStatus | null>(null);
   const [agentPerf, setAgentPerf] = useState<AgentPerformance | null>(null);
   const [activeRuns, setActiveRuns] = useState<ActiveRun[]>([]);
@@ -133,7 +135,8 @@ export default function App() {
     if (!opts?.silent) setRefreshing(true);
     try {
       const balUrl = opts?.forceBalances ? "/api/binance/balances?force=1" : "/api/binance/balances";
-      const [d, p, r, a, b, ap, nf] = await Promise.all([
+      const pnlUrl = opts?.forceBalances ? "/api/binance/pnl?force=1" : "/api/binance/pnl";
+      const [d, p, r, a, b, pnlRes, ap, nf] = await Promise.all([
         apiGet("/api/decisions?limit=100"),
         apiGet("/api/positions?limit=50"),
         apiGet("/api/reports?limit=20"),
@@ -146,6 +149,10 @@ export default function App() {
           totalAvailable: null,
           totalBalance: null,
         })),
+        apiGet(pnlUrl).catch((err: any) => ({
+          ok: false,
+          error: err?.message ?? "PnL unavailable",
+        })),
         apiGet("/api/settings/auto-pick").catch((err: any) => ({
           ok: false,
           error: err?.message ?? "Unavailable",
@@ -157,6 +164,7 @@ export default function App() {
       setReports(r.reports || []);
       setAgentPerf(a?.ok ? a : null);
       setBalances(b as BinanceBalances);
+      setLivePnl(pnlRes as BinancePnl);
       setAutoPickStatus(ap as AutoPickStatus);
 
       // Fire native iOS local notification banners for newly arrived events (works on free Personal Teams)
@@ -242,6 +250,7 @@ export default function App() {
     setPositions([]);
     setReports([]);
     setBalances(null);
+    setLivePnl(null);
     setAutoPickStatus(null);
     setActiveRuns([]);
   };
@@ -325,6 +334,7 @@ export default function App() {
             positions={positions}
             reports={reports}
             balances={balances}
+            livePnl={livePnl}
             autoPickStatus={autoPickStatus}
             refreshing={refreshing}
             hasRunningRuns={hasRunningRuns}

@@ -249,14 +249,57 @@ interface Position {
   symbol: string;
   side: string;
   entryPrice: number;
+  markPrice?: number | null;
   quantity: number;
   leverage: number;
   slPrice: number | null;
   tpPrice: number | null;
   status: string;
   pnl: number;
+  unrealizedPnl?: number | null;
+  unrealizedPct?: number | null;
+  pnlSource?: "binance" | "db";
   openedAt: string;
   closedAt: string | null;
+}
+
+interface BinancePnl {
+  ok: boolean;
+  testnet?: boolean;
+  binanceMode?: string;
+  asset?: string;
+  source?: "binance" | "binance+db" | "db";
+  unrealizedPnl?: number;
+  spotUnrealizedPnl?: number | null;
+  futuresUnrealizedPnl?: number | null;
+  realized?: {
+    today24h: number;
+    days7: number;
+    days30: number;
+    spot: {
+      today24h: number;
+      days7: number;
+      days30: number;
+      allTime: number;
+      fees30d: number;
+      fromBinance: boolean;
+    };
+    futures: {
+      today24h: number;
+      days7: number;
+      days30: number;
+      grossRealized30d: number;
+      fees30d: number;
+      funding30d: number;
+      trades30d: number;
+      fromBinance: boolean;
+    };
+  };
+  totalNetPnl?: number;
+  spotError?: string | null;
+  futuresError?: string | null;
+  updatedAt?: string;
+  error?: string;
 }
 
 interface Report {
@@ -343,6 +386,7 @@ export default function DashboardPage() {
   const [positions, setPositions] = useState<Position[]>([]);
   const [reports, setReports] = useState<Report[]>([]);
   const [balances, setBalances] = useState<BinanceBalances | null>(null);
+  const [livePnl, setLivePnl] = useState<BinancePnl | null>(null);
   const [autoPickStatus, setAutoPickStatus] = useState<AutoPickStatus | null>(null);
   const [agentPerf, setAgentPerf] = useState<any>(null);
   const [loading, setLoading] = useState(true);
@@ -359,7 +403,8 @@ export default function DashboardPage() {
       if (silent) setIsRefreshing(true);
       else setLoading(true);
       const balanceUrl = forceBalances ? "/api/binance/balances?force=1" : "/api/binance/balances";
-      const [d, p, r, a, b, ap] = await Promise.all([
+      const pnlUrl = forceBalances ? "/api/binance/pnl?force=1" : "/api/binance/pnl";
+      const [d, p, r, a, b, pnlRes, ap] = await Promise.all([
         apiGet("/api/decisions?limit=100"),
         apiGet("/api/positions?limit=50"),
         apiGet("/api/reports?limit=20"),
@@ -372,6 +417,10 @@ export default function DashboardPage() {
           totalAvailable: null,
           totalBalance: null,
         })),
+        apiGet(pnlUrl).catch((err: any) => ({
+          ok: false,
+          error: err?.message ?? "PnL unavailable",
+        })),
         apiGet("/api/settings/auto-pick").catch((err: any) => ({
           ok: false,
           error: err?.message ?? "Unavailable",
@@ -382,6 +431,7 @@ export default function DashboardPage() {
       setReports(r.reports || []);
       setAgentPerf(a.ok ? a : null);
       setBalances(b as BinanceBalances);
+      setLivePnl(pnlRes as BinancePnl);
       setAutoPickStatus(ap as AutoPickStatus);
       if (silent) setError(null);
     } catch (err: any) {
@@ -397,7 +447,10 @@ export default function DashboardPage() {
     load();
   }, [load]);
 
-  const totalPnl = reports.reduce((a, b) => a + b.pnl4h, 0);
+  const totalPnl =
+    livePnl?.ok && typeof livePnl.totalNetPnl === "number"
+      ? livePnl.totalNetPnl
+      : positions.reduce((a, b) => a + (Number.isFinite(b.pnl) ? b.pnl : 0), 0);
 
   const handleSignOut = () => {
     signOut();
@@ -457,6 +510,7 @@ export default function DashboardPage() {
             positions={positions}
             reports={reports}
             balances={balances}
+            livePnl={livePnl}
             autoPickStatus={autoPickStatus}
             setAutoPickStatus={setAutoPickStatus}
             totalPnl={totalPnl}
@@ -488,6 +542,7 @@ function DashboardContent({
   positions,
   reports,
   balances,
+  livePnl,
   autoPickStatus,
   setAutoPickStatus,
   totalPnl,
@@ -500,6 +555,7 @@ function DashboardContent({
   positions: Position[];
   reports: Report[];
   balances: BinanceBalances | null;
+  livePnl: BinancePnl | null;
   autoPickStatus: AutoPickStatus | null;
   setAutoPickStatus: (val: AutoPickStatus | null) => void;
   totalPnl: number;
@@ -932,8 +988,26 @@ function DashboardContent({
       </GlossyCard>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-        <SummaryCard title="Open Positions" value={positions.length} icon={BarChart3} color="bg-blue-500" />
-        <SummaryCard title="Interval PnL" value={`${totalPnl.toFixed(2)} USDT`} sub={totalPnl >= 0 ? "Profit" : "Loss"} icon={BarChart3} color={totalPnl >= 0 ? "bg-emerald-500" : "bg-rose-500"} />
+        <SummaryCard
+          title="Open Positions"
+          value={positions.filter((p) => p.status === "open").length}
+          sub={`${positions.length} total tracked`}
+          icon={BarChart3}
+          color="bg-blue-500"
+        />
+        <SummaryCard
+          title={livePnl?.ok ? "Net PnL (Binance)" : "Net PnL"}
+          value={`${totalPnl >= 0 ? "+" : ""}${totalPnl.toFixed(2)} USDT`}
+          sub={
+            livePnl?.ok && livePnl.realized
+              ? `24h: ${livePnl.realized.today24h >= 0 ? "+" : ""}${livePnl.realized.today24h.toFixed(2)} · uPnL: ${(livePnl.unrealizedPnl ?? 0) >= 0 ? "+" : ""}${(livePnl.unrealizedPnl ?? 0).toFixed(2)}${livePnl.testnet ? " (Testnet)" : ""}`
+              : totalPnl >= 0
+                ? "Profit (tracked positions)"
+                : "Loss (tracked positions)"
+          }
+          icon={BarChart3}
+          color={totalPnl >= 0 ? "bg-emerald-500" : "bg-rose-500"}
+        />
         <SummaryCard title="Decisions (24h)" value={decisions.length} icon={ShieldAlert} color="bg-indigo-500" />
         <SummaryCard
           title="Total Available"
@@ -1017,6 +1091,74 @@ function DashboardContent({
               <p className="text-xs text-gray-500 mt-1">
                 Total Balance: {fmtUsdt(balances?.totalBalance)}
               </p>
+            </div>
+          </div>
+        )}
+        {livePnl?.ok && livePnl.realized && (
+          <div className="mt-4 pt-4 border-t border-gray-200/70">
+            <div className="flex items-center justify-between flex-wrap gap-2 mb-2.5">
+              <p className="text-xs font-semibold text-gray-600 uppercase tracking-wider">
+                Live Binance PnL Breakdown (USDT)
+              </p>
+              <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-semibold text-emerald-700">
+                {livePnl.source === "binance"
+                  ? "Binance Live (net of fees)"
+                  : livePnl.source === "binance+db"
+                    ? "Binance + DB"
+                    : "DB Tracked"}
+                {livePnl.testnet ? " · Testnet" : " · Mainnet"}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5 text-xs">
+              <div className="rounded-xl border border-gray-200 bg-white/60 px-3 py-2">
+                <p className="text-[10px] text-gray-500 uppercase">Open uPnL</p>
+                <p className={`text-sm font-bold ${pnlColor(livePnl.unrealizedPnl ?? 0)}`}>
+                  {(livePnl.unrealizedPnl ?? 0) >= 0 ? "+" : ""}
+                  {(livePnl.unrealizedPnl ?? 0).toFixed(2)}
+                </p>
+                <p className="text-[10px] text-gray-400">
+                  S: {(livePnl.spotUnrealizedPnl ?? 0).toFixed(2)} · F: {(livePnl.futuresUnrealizedPnl ?? 0).toFixed(2)}
+                </p>
+              </div>
+              <div className="rounded-xl border border-gray-200 bg-white/60 px-3 py-2">
+                <p className="text-[10px] text-gray-500 uppercase">24h Realized</p>
+                <p className={`text-sm font-bold ${pnlColor(livePnl.realized.today24h)}`}>
+                  {livePnl.realized.today24h >= 0 ? "+" : ""}
+                  {livePnl.realized.today24h.toFixed(2)}
+                </p>
+                <p className="text-[10px] text-gray-400">
+                  S: {livePnl.realized.spot.today24h.toFixed(2)} · F: {livePnl.realized.futures.today24h.toFixed(2)}
+                </p>
+              </div>
+              <div className="rounded-xl border border-gray-200 bg-white/60 px-3 py-2">
+                <p className="text-[10px] text-gray-500 uppercase">7d Realized</p>
+                <p className={`text-sm font-bold ${pnlColor(livePnl.realized.days7)}`}>
+                  {livePnl.realized.days7 >= 0 ? "+" : ""}
+                  {livePnl.realized.days7.toFixed(2)}
+                </p>
+                <p className="text-[10px] text-gray-400">
+                  S: {livePnl.realized.spot.days7.toFixed(2)} · F: {livePnl.realized.futures.days7.toFixed(2)}
+                </p>
+              </div>
+              <div className="rounded-xl border border-gray-200 bg-white/60 px-3 py-2">
+                <p className="text-[10px] text-gray-500 uppercase">30d Realized</p>
+                <p className={`text-sm font-bold ${pnlColor(livePnl.realized.days30)}`}>
+                  {livePnl.realized.days30 >= 0 ? "+" : ""}
+                  {livePnl.realized.days30.toFixed(2)}
+                </p>
+                <p className="text-[10px] text-gray-400">
+                  Fut trades: {livePnl.realized.futures.trades30d}
+                </p>
+              </div>
+              <div className="rounded-xl border border-gray-200 bg-white/60 px-3 py-2">
+                <p className="text-[10px] text-gray-500 uppercase">Fees &amp; Funding (30d)</p>
+                <p className={`text-sm font-bold ${pnlColor(livePnl.realized.futures.fees30d + livePnl.realized.futures.funding30d + livePnl.realized.spot.fees30d)}`}>
+                  {(livePnl.realized.futures.fees30d + livePnl.realized.futures.funding30d + livePnl.realized.spot.fees30d).toFixed(2)}
+                </p>
+                <p className="text-[10px] text-gray-400">
+                  Fee: {(livePnl.realized.futures.fees30d + livePnl.realized.spot.fees30d).toFixed(2)} · Fund: {livePnl.realized.futures.funding30d.toFixed(2)}
+                </p>
+              </div>
             </div>
           </div>
         )}
@@ -1419,21 +1561,24 @@ function DashboardContent({
                 <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Side</th>
                 <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Lev</th>
                 <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Entry</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Mark</th>
                 <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Qty</th>
                 <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">SL</th>
                 <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">TP</th>
                 <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Status</th>
-                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">PnL</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">PnL (USDT)</th>
               </tr>
             </thead>
             <tbody>
               {positions.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="p-8 text-center text-gray-500">No open positions</td>
+                  <td colSpan={11} className="p-8 text-center text-gray-500">No open positions</td>
                 </tr>
               ) : (
                 positions.map((p) => {
                   const market = p.market === "FUTURES" ? "FUTURES" : "SPOT";
+                  const isOpen = p.status === "open";
+                  const displayPnl = isOpen && typeof p.unrealizedPnl === "number" ? p.unrealizedPnl : p.pnl;
                   return (
                     <tr key={p.id} className="border-b border-gray-100/50 hover:bg-gray-50/50">
                       <td className="px-4 py-3 font-medium text-gray-800">{p.symbol}</td>
@@ -1449,11 +1594,28 @@ function DashboardContent({
                       <td className={`px-4 py-3 text-sm font-medium ${sideColor(p.side === "LONG" ? "BUY" : p.side === "SHORT" ? "SELL" : p.side)}`}>{p.side}</td>
                       <td className="px-4 py-3 text-xs text-gray-600">{p.leverage ?? 1}x</td>
                       <td className="px-4 py-3 text-sm text-gray-700">{p.entryPrice.toFixed(2)}</td>
+                      <td className="px-4 py-3 text-sm text-gray-700">
+                        {p.markPrice != null ? p.markPrice.toFixed(2) : "—"}
+                      </td>
                       <td className="px-4 py-3 text-sm text-gray-700">{p.quantity.toFixed(6)}</td>
                       <td className="px-4 py-3 text-sm text-gray-700">{p.slPrice !== null ? p.slPrice.toFixed(2) : "—"}</td>
                       <td className="px-4 py-3 text-sm text-gray-700">{p.tpPrice !== null ? p.tpPrice.toFixed(2) : "—"}</td>
                       <td className={`px-4 py-3 text-sm font-medium ${statusColor(p.status)}`}>{p.status}</td>
-                      <td className={`px-4 py-3 text-sm font-semibold ${pnlColor(p.pnl)}`}>{p.pnl.toFixed(2)}</td>
+                      <td className={`px-4 py-3 text-sm font-semibold ${pnlColor(displayPnl)}`}>
+                        <div>
+                          {displayPnl >= 0 ? "+" : ""}
+                          {displayPnl.toFixed(2)}
+                          {isOpen && p.pnlSource === "binance" && (
+                            <span className="ml-1 text-[10px] font-medium text-blue-600">live</span>
+                          )}
+                        </div>
+                        {isOpen && typeof p.unrealizedPct === "number" && (
+                          <div className="text-[10px] font-normal opacity-80">
+                            {p.unrealizedPct >= 0 ? "+" : ""}
+                            {p.unrealizedPct.toFixed(2)}%
+                          </div>
+                        )}
+                      </td>
                     </tr>
                   );
                 })

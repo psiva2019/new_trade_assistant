@@ -327,12 +327,39 @@ export class BinanceClient {
     return this.signed<any[]>("GET", "/api/v3/openOrders", { symbol });
   }
 
-  async spotMyTrades(symbol: string, limit = 5) {
-    return this.signed<any[]>("GET", "/api/v3/myTrades", { symbol, limit });
+  async spotTickerPrice(symbol?: string) {
+    if (symbol) {
+      return this.get<{ symbol: string; price: string }>("/api/v3/ticker/price", { symbol });
+    }
+    return this.get<Array<{ symbol: string; price: string }>>("/api/v3/ticker/price");
   }
 
-  async futuresUserTrades(symbol: string, limit = 5) {
-    return this.signedFutures<any[]>("GET", "/fapi/v1/userTrades", { symbol, limit });
+  async spotMyTrades(symbol: string, limit = 50, startTime?: number) {
+    return this.signed<any[]>("GET", "/api/v3/myTrades", { symbol, limit, startTime });
+  }
+
+  async futuresUserTrades(symbol: string, limit = 50, startTime?: number) {
+    return this.signedFutures<any[]>("GET", "/fapi/v1/userTrades", { symbol, limit, startTime });
+  }
+
+  async futuresIncome(params?: {
+    symbol?: string;
+    incomeType?: "REALIZED_PNL" | "FUNDING_FEE" | "COMMISSION" | "TRANSFER";
+    startTime?: number;
+    endTime?: number;
+    limit?: number;
+  }) {
+    return this.signedFutures<
+      Array<{
+        symbol: string;
+        incomeType: string;
+        income: string;
+        asset: string;
+        time: number;
+        tranId?: string;
+        tradeId?: string;
+      }>
+    >("GET", "/fapi/v1/income", params);
   }
 
   /**
