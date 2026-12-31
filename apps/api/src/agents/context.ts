@@ -6,6 +6,7 @@ import { BinanceClient } from "../binance/client";
 export interface AiConfig {
   baseUrl?: string;
   model: string;
+  fallbackModel?: string;
   apiKey?: string;
   temperature: number;
 }
@@ -66,6 +67,7 @@ export async function loadAgentContext(userId: string): Promise<AgentContext> {
     ai: {
       baseUrl: s.ai_base_url || env.AI_BASE_URL,
       model: s.ai_model || env.AI_MODEL || "gpt-4o-mini",
+      fallbackModel: s.ai_fallback_model || env.AI_FALLBACK_MODEL,
       apiKey: aiApiKey,
       temperature: num(s.ai_temperature, parseFloat(env.AI_TEMPERATURE)),
     },

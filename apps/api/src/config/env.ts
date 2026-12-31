@@ -21,6 +21,7 @@ const envSchema = z.object({
   BINANCE_TESTNET_API_SECRET: z.string().optional(),
   AI_BASE_URL: z.string().url().optional(),
   AI_MODEL: z.string().optional(),
+  AI_FALLBACK_MODEL: z.string().optional(),
   AI_API_KEY: z.string().optional(),
   AI_TEMPERATURE: z.string().default("0.7"),
 });

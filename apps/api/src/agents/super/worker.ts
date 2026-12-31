@@ -59,7 +59,14 @@ async function runSuper(job: Job<SuperJobData>): Promise<SuperResult> {
       `Synthesize both signals. Choose BUY or SELL only when you are confident (>= ${MIN_CONFIDENCE}); otherwise HOLD.`,
       `Reply with JSON only.`,
     ].join("\n");
-    vote = await aiVote(ctx.ai, prompt, { defaultReason: "super agent" });
+    vote = await aiVote(ctx.ai, prompt, {
+      defaultReason: "super agent",
+      retry: {
+        maxRetries: 3,
+        baseDelayMs: 2000,
+        fallbackModel: ctx.ai.fallbackModel,
+      },
+    });
   }
 
   // Enforce minimum confidence threshold.

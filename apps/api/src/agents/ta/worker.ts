@@ -1,6 +1,5 @@
 import { Worker, Job } from "bullmq";
-import TI from "technicalindicators";
-const technicalindicators = TI as any;
+import { RSI, MACD, BollingerBands, EMA } from "technicalindicators";
 import { query } from "../../db/client";
 import { loadAgentContext } from "../context";
 import { aiVote, hold, AgentVote } from "../ai";
@@ -32,20 +31,22 @@ async function runTa(job: Job<TaJobData>): Promise<TaResult> {
       const lows = raw.map((k) => parseFloat(String(k[3])));
       const volumes = raw.map((k) => parseFloat(String(k[5])));
 
-      const rsiArr = technicalindicators.RSI({ period: 14, values: closes }) as number[];
-      const macdArr = technicalindicators.MACD({
+      const rsiArr = new RSI({ period: 14, values: closes }).result as number[];
+      const macdArr = new MACD({
         values: closes,
         fastPeriod: 12,
         slowPeriod: 26,
         signalPeriod: 9,
-      }) as any[];
-      const bbArr = technicalindicators.BollingerBands({
+        SimpleMAOscillator: false,
+        SimpleMASignal: false,
+      }).result as any[];
+      const bbArr = new BollingerBands({
         period: 20,
         values: closes,
         stdDev: 2,
-      }) as any[];
-      const ema20Arr = technicalindicators.EMA({ period: 20, values: closes }) as number[];
-      const ema50Arr = technicalindicators.EMA({ period: 50, values: closes }) as number[];
+      }).result as any[];
+      const ema20Arr = new EMA({ period: 20, values: closes }).result as number[];
+      const ema50Arr = new EMA({ period: 50, values: closes }).result as number[];
 
       const price = closes[closes.length - 1];
       const rsi = rsiArr[rsiArr.length - 1];
@@ -71,7 +72,14 @@ async function runTa(job: Job<TaJobData>): Promise<TaResult> {
         `Give a BUY/SELL/HOLD vote with confidence 0-1 and concise reasoning.`,
       ].join("\n");
 
-      vote = await aiVote(ctx.ai, prompt, { defaultReason: "TA agent" });
+      vote = await aiVote(ctx.ai, prompt, {
+        defaultReason: "TA agent",
+        retry: {
+          maxRetries: 3,
+          baseDelayMs: 2000,
+          fallbackModel: ctx.ai.fallbackModel,
+        },
+      });
     }
   } catch (err: any) {
     vote = hold(`Market data unavailable (${err?.message ?? "error"}) — HOLD`);

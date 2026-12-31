@@ -8,9 +8,24 @@ function authHeaders() {
   };
 }
 
+async function responseError(res: Response) {
+  const body = await res.text();
+  if (!body) return new Error(`HTTP ${res.status}`);
+
+  try {
+    const data = JSON.parse(body) as { error?: unknown; message?: unknown };
+    if (typeof data.error === "string") return new Error(data.error);
+    if (typeof data.message === "string") return new Error(data.message);
+  } catch {
+    return new Error(body);
+  }
+
+  return new Error(body);
+}
+
 export async function apiGet(path: string) {
   const res = await fetch(`${API_URL}${path}`, { headers: authHeaders() });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) throw await responseError(res);
   return res.json();
 }
 
@@ -20,7 +35,7 @@ export async function apiPost(path: string, body: unknown) {
     headers: authHeaders(),
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) throw await responseError(res);
   return res.json();
 }
 
@@ -30,7 +45,13 @@ export async function apiPut(path: string, body: unknown) {
     headers: authHeaders(),
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) throw await responseError(res);
+  return res.json();
+}
+
+export async function apiDelete(path: string) {
+  const res = await fetch(`${API_URL}${path}`, { headers: authHeaders(), method: "DELETE" });
+  if (!res.ok) throw await responseError(res);
   return res.json();
 }
 

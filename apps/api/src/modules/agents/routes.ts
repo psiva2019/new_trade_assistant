@@ -81,6 +81,16 @@ export function agentRoutes(app: FastifyInstance, prefix = "") {
     }
   );
 
+  app.delete(
+    `${prefix}/decisions`,
+    { preHandler: [authenticate] },
+    async (request, reply) => {
+      const userId = (request.user as { sub: string }).sub;
+      await query("DELETE FROM decision_traces WHERE user_id = $1", [userId]);
+      return reply.send({ ok: true, message: "Decisions cleared" });
+    }
+  );
+
   app.get(
     `${prefix}/positions`,
     { preHandler: [authenticate] },

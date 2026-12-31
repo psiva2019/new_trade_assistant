@@ -10,9 +10,17 @@ interface SentimentJobData {
   interval?: string;
 }
 
+interface NewsItem {
+  title: string;
+  source?: string;
+  publishedAt?: string;
+  url?: string;
+}
+
 interface SentimentResult extends AgentVote {
   agent: "sentiment";
   fearGreed?: { value: number; classification: string };
+  news?: NewsItem[];
 }
 
 async function fetchFearGreed(): Promise<{ value: number; classification: string } | null> {
@@ -31,24 +39,99 @@ async function fetchFearGreed(): Promise<{ value: number; classification: string
   }
 }
 
+async function fetchCoinNews(symbol: string): Promise<NewsItem[]> {
+  const coinName = symbol.replace("USDT", "").replace("USDC", "").replace("BUSD", "");
+  const queries = [
+    `https://news.google.com/rss/search?q=${encodeURIComponent(coinName + " cryptocurrency")}&hl=en-US&gl=US&ceid=US:en`,
+    `https://news.google.com/rss/search?q=${encodeURIComponent(coinName + " crypto")}&hl=en-US&gl=US&ceid=US:en`,
+  ];
+
+  for (const url of queries) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+      if (!res.ok) continue;
+      const text = await res.text();
+      const items: NewsItem[] = [];
+      const itemRegex = /<item>([\s\S]*?)<\/item>/g;
+      let match;
+      while ((match = itemRegex.exec(text)) && items.length < 5) {
+        const itemBlock = match[1];
+        const titleMatch = itemBlock.match(/<title>([\s\S]*?)<\/title>/);
+        const sourceMatch = itemBlock.match(/<source[^>]*>([\s\S]*?)<\/source>/);
+        const dateMatch = itemBlock.match(/<pubDate>([\s\S]*?)<\/pubDate>/);
+        const linkMatch = itemBlock.match(/<link>([\s\S]*?)<\/link>/);
+        if (titleMatch) {
+          items.push({
+            title: titleMatch[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1").trim(),
+            source: sourceMatch?.[1]?.trim(),
+            publishedAt: dateMatch?.[1]?.trim(),
+            url: linkMatch?.[1]?.trim(),
+          });
+        }
+      }
+      if (items.length > 0) return items;
+    } catch {
+      continue;
+    }
+  }
+  return [];
+}
+
+function formatNewsForPrompt(news: NewsItem[]): string {
+  if (news.length === 0) return "No recent news found.";
+  return news
+    .map((n, i) => `${i + 1}. ${n.title}${n.source ? ` (${n.source})` : ""}`)
+    .join("\n");
+}
+
 async function runSentiment(job: Job<SentimentJobData>): Promise<SentimentResult> {
   const { userId, symbol = "MARKET" } = job.data;
   const ctx = await loadAgentContext(userId);
   let vote: AgentVote;
   let fearGreed: { value: number; classification: string } | null = null;
+  let news: NewsItem[] = [];
 
   try {
     fearGreed = await fetchFearGreed();
-    if (!fearGreed) {
-      vote = hold("Crypto Fear & Greed index unavailable — HOLD");
+    news = await fetchCoinNews(symbol);
+
+    if (!fearGreed && news.length === 0) {
+      vote = hold("Crypto Fear & Greed index and news unavailable — HOLD");
     } else {
-      const prompt = [
+      const promptParts = [
         `Crypto market sentiment check for ${symbol}.`,
-        `Crypto Fear & Greed Index (alternative.me): value=${fearGreed.value}/100, classification="${fearGreed.classification}".`,
-        `Interpret this as a short-term sentiment signal for ${symbol}. Extreme fear can mean capitulation/buy zone, extreme greed can mean overextension; moderate readings are neutral.`,
-        `Give a BUY/SELL/HOLD vote with confidence 0-1 and concise reasoning.`,
-      ].join("\n");
-      vote = await aiVote(ctx.ai, prompt, { defaultReason: "sentiment agent" });
+      ];
+
+      if (fearGreed) {
+        promptParts.push(
+          `Crypto Fear & Greed Index (alternative.me): value=${fearGreed.value}/100, classification="${fearGreed.classification}".`
+        );
+      } else {
+        promptParts.push("Crypto Fear & Greed Index: unavailable.");
+      }
+
+      if (news.length > 0) {
+        promptParts.push(
+          `Latest news for ${symbol}:\n${formatNewsForPrompt(news)}`
+        );
+      } else {
+        promptParts.push("Latest news: unavailable.");
+      }
+
+      promptParts.push(
+        `Interpret the Fear & Greed index and news headlines as a short-term sentiment signal for ${symbol}. Extreme fear can mean capitulation/buy zone, extreme greed can mean overextension; moderate readings are neutral. Positive news can be bullish, negative news can be bearish.`,
+        `Give a BUY/SELL/HOLD vote with confidence 0-1 and concise reasoning.`
+      );
+
+      const prompt = promptParts.join("\n");
+      vote = await aiVote(ctx.ai, prompt, {
+        defaultReason: "sentiment agent",
+        retry: {
+          maxRetries: 3,
+          baseDelayMs: 2000,
+          fallbackModel: ctx.ai.fallbackModel,
+        },
+      });
     }
   } catch (err: any) {
     vote = hold(`Sentiment data error (${err?.message ?? "error"}) — HOLD`);
@@ -59,7 +142,7 @@ async function runSentiment(job: Job<SentimentJobData>): Promise<SentimentResult
     [userId, symbol, vote.side, "sentiment", vote.confidence, vote.reasoning]
   );
 
-  return { ...vote, agent: "sentiment", fearGreed: fearGreed ?? undefined };
+  return { ...vote, agent: "sentiment", fearGreed: fearGreed ?? undefined, news: news.length > 0 ? news : undefined };
 }
 
 const worker = new Worker<SentimentJobData, SentimentResult>("sentiment-agent", runSentiment, {

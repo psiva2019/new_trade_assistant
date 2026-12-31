@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { ArrowRight, LogOut, BarChart3, Settings as SettingsIcon, ShieldAlert, RefreshCw, Play, Plus } from "lucide-react";
-import { apiGet, apiPost, apiPut, getToken, removeToken } from "@/lib/api";
+import { apiGet, apiPost, apiPut, apiDelete, getToken, removeToken } from "@/lib/api";
 import { GlossyCard } from "@/components/GlossyCard";
 import { GlossyButton } from "@/components/GlossyButton";
 import { useAuth } from "@/context/AuthContext";
@@ -16,6 +16,7 @@ interface Decision {
   reasoning: string;
   executed: boolean;
   createdAt: string;
+  fallback?: boolean;
 }
 
 interface Position {
@@ -115,7 +116,6 @@ export default function DashboardPage() {
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-slate-50 via-indigo-50 to-blue-50">
-      {/* Top nav */}
       <header className="sticky top-0 z-20 bg-white/60 backdrop-blur-md border-b border-white/60">
         <div className="max-w-7xl mx-auto px-4 py-3 flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -134,7 +134,6 @@ export default function DashboardPage() {
       </header>
 
       <div className="max-w-7xl mx-auto px-4 py-8">
-        {/* Tabs */}
         <div className="flex gap-1 mb-8">
           {TABS.map((t) => {
             const Icon = t.icon;
@@ -163,6 +162,7 @@ export default function DashboardPage() {
         {activeTab === "dashboard" && (
           <DashboardContent
             decisions={decisions}
+            setDecisions={setDecisions}
             positions={positions}
             reports={reports}
             totalPnl={totalPnl}
@@ -181,6 +181,7 @@ export default function DashboardPage() {
 
 function DashboardContent({
   decisions,
+  setDecisions,
   positions,
   reports,
   totalPnl,
@@ -188,6 +189,7 @@ function DashboardContent({
   onRefresh,
 }: {
   decisions: Decision[];
+  setDecisions: (val: Decision[]) => void;
   positions: Position[];
   reports: Report[];
   totalPnl: number;
@@ -197,6 +199,21 @@ function DashboardContent({
   const [analyzeSymbol, setAnalyzeSymbol] = useState("BTCUSDT");
   const [analyzing, setAnalyzing] = useState(false);
   const [analyzeResult, setAnalyzeResult] = useState<string | null>(null);
+  const [clearingDecisions, setClearingDecisions] = useState(false);
+
+  const handleClearDecisions = async () => {
+    if (!window.confirm("Clear all decision traces? This cannot be undone.")) return;
+    setClearingDecisions(true);
+    try {
+      await apiDelete("/api/decisions");
+      setDecisions([]);
+      onRefresh();
+    } catch (err: any) {
+      setAnalyzeResult(`Failed to clear decisions: ${err?.message ?? "unknown error"}`);
+    } finally {
+      setClearingDecisions(false);
+    }
+  };
 
   const handleAnalyze = async () => {
     setAnalyzing(true);
@@ -204,8 +221,17 @@ function DashboardContent({
     try {
       const res = await apiPost("/api/analyze", { symbol: analyzeSymbol, interval: "1h" });
       setAnalyzeResult(`Queued analysis for ${res.symbol ?? analyzeSymbol} (job ${res.jobId})`);
+      // Refresh decisions after a short delay to let agents process
+      setTimeout(() => {
+        onRefresh();
+      }, 3000);
     } catch (err: any) {
-      setAnalyzeResult(`Analysis failed: ${err?.message ?? "unknown error"}`);
+      const message = err?.message ?? "unknown error";
+      setAnalyzeResult(
+        message === "Settings not configured"
+          ? "Settings not configured. Save your Binance API key and secret in Settings, then retry."
+          : `Analysis failed: ${message}`
+      );
     } finally {
       setAnalyzing(false);
     }
@@ -222,7 +248,6 @@ function DashboardContent({
 
   return (
     <div className="space-y-8">
-      {/* Analyze action */}
       <GlossyCard className="p-6">
         <div className="flex flex-col md:flex-row md:items-center gap-4">
           <div className="flex items-center gap-3">
@@ -248,7 +273,6 @@ function DashboardContent({
         </div>
       </GlossyCard>
 
-      {/* Summary cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
         <SummaryCard title="Open Positions" value={positions.length} icon={BarChart3} color="bg-blue-500" />
         <SummaryCard title="Total PnL (4h)" value={`${totalPnl.toFixed(2)} USDT`} sub={totalPnl >= 0 ? "Profit" : "Loss"} icon={BarChart3} color={totalPnl >= 0 ? "bg-emerald-500" : "bg-rose-500"} />
@@ -256,7 +280,6 @@ function DashboardContent({
         <SummaryCard title="Latest Balance" value={reports[0]?.balance?.toFixed(2) ?? "—"} sub="USDT" icon={BarChart3} color="bg-purple-500" />
       </div>
 
-      {/* Positions */}
       <div className="bg-white/60 backdrop-blur-xl rounded-3xl border border-white/60 shadow-sm overflow-hidden">
         <div className="p-6 border-b border-white/60 flex items-center justify-between">
           <h2 className="text-lg font-bold text-gray-800">Positions</h2>
@@ -302,48 +325,91 @@ function DashboardContent({
         </div>
       </div>
 
-      {/* Recent decisions */}
       <div className="bg-white/60 backdrop-blur-xl rounded-3xl border border-white/60 shadow-sm overflow-hidden">
-        <div className="p-6 border-b border-white/60">
+        <div className="p-6 border-b border-white/60 flex items-center justify-between">
           <h2 className="text-lg font-bold text-gray-800">Recent Decisions</h2>
+          <GlossyButton
+            variant="ghost"
+            onClick={handleClearDecisions}
+            disabled={clearingDecisions}
+            className="px-3 py-1.5 text-xs"
+          >
+            {clearingDecisions ? "Clearing..." : "Clear All"}
+          </GlossyButton>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full text-left">
+          <table className="w-full text-left text-sm">
             <thead>
               <tr className="bg-gray-50/50 border-b border-gray-100/50">
-                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Symbol</th>
-                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Agent</th>
-                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Side</th>
-                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Conf.</th>
-                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Executed</th>
-                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Reasoning</th>
-                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Time</th>
+                <th className="px-4 py-2 text-xs font-medium text-gray-500 uppercase">Date / Time</th>
+                <th className="px-4 py-2 text-xs font-medium text-gray-500 uppercase">Symbol</th>
+                <th className="px-4 py-2 text-xs font-medium text-gray-500 uppercase">Agent</th>
+                <th className="px-4 py-2 text-xs font-medium text-gray-500 uppercase">Side</th>
+                <th className="px-4 py-2 text-xs font-medium text-gray-500 uppercase">Conf.</th>
+                <th className="px-4 py-2 text-xs font-medium text-gray-500 uppercase">Executed</th>
+                <th className="px-4 py-2 text-xs font-medium text-gray-500 uppercase">Reasoning</th>
+                <th className="px-4 py-2 text-xs font-medium text-gray-500 uppercase">Actions</th>
               </tr>
             </thead>
             <tbody>
               {decisions.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="p-8 text-center text-gray-500">No decisions yet</td>
+                  <td colSpan={8} className="p-8 text-center text-gray-500">No decisions yet</td>
                 </tr>
               ) : (
-                decisions.map((d) => (
-                  <tr key={d.id} className="border-b border-gray-100/50 hover:bg-gray-50/50">
-                    <td className="px-4 py-3 font-medium text-gray-800">{d.symbol}</td>
-                    <td className="px-4 py-3 text-sm text-gray-700">{d.agent}</td>
-                    <td className="px-4 py-3 text-sm font-medium {sideColor(d.side)}">{d.side}</td>
-                    <td className="px-4 py-3 text-sm text-gray-700">{d.confidence.toFixed(2)}</td>
-                    <td className="px-4 py-3 text-sm">{d.executed ? "✅" : "—"}</td>
-                    <td className="px-4 py-3 text-sm text-gray-600 max-w-[400px] truncate">{d.reasoning}</td>
-                    <td className="px-4 py-3 text-xs text-gray-500">{new Date(d.createdAt).toLocaleString()}</td>
-                  </tr>
-                ))
+                decisions.map((d) => {
+                  const isError = d.reasoning.toLowerCase().includes("error") || d.reasoning.toLowerCase().includes("timeout") || Boolean(d.fallback);
+                  return (
+                    <tr
+                      key={d.id}
+                      className={`border-b border-gray-100/50 hover:bg-gray-50/50 ${isError ? "bg-rose-50" : ""}`}
+                    >
+                      <td className="px-4 py-2 text-xs text-gray-700">
+                        {new Date(d.createdAt).toLocaleDateString()} {new Date(d.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                      </td>
+                      <td className="px-4 py-2 text-xs font-medium text-gray-800">{d.symbol}</td>
+                      <td className="px-4 py-2 text-xs text-gray-600 capitalize">{d.agent}</td>
+                      <td className={`px-4 py-2 text-xs font-medium ${sideColor(d.side)}`}>{d.side}</td>
+                      <td className="px-4 py-2 text-xs text-gray-600">{d.confidence.toFixed(2)}</td>
+                      <td className="px-4 py-2 text-xs">{d.executed ? "✅" : "—"}</td>
+                      <td className="px-4 py-2 text-xs text-gray-600 max-w-[300px] truncate" title={d.reasoning}>
+                        {d.reasoning}
+                      </td>
+                      <td className="px-4 py-2 text-xs">
+                        <div className="flex gap-1">
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              navigator.clipboard.writeText(d.reasoning);
+                            }}
+                            className="text-blue-600 hover:text-blue-800 underline"
+                            title="Copy reasoning"
+                          >
+                            Copy
+                          </button>
+                          {isError && (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                navigator.clipboard.writeText(d.reasoning);
+                              }}
+                              className="text-rose-600 hover:text-rose-800 underline"
+                              title="Copy error message"
+                            >
+                              Copy Error
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
       </div>
 
-      {/* Reports */}
       <div className="bg-white/60 backdrop-blur-xl rounded-3xl border border-white/60 shadow-sm overflow-hidden">
         <div className="p-6 border-b border-white/60">
           <h2 className="text-lg font-bold text-gray-800">4h Reports</h2>
@@ -387,6 +453,11 @@ function DashboardContent({
 
 function SettingsTab({ onRefresh }: { onRefresh: () => void }) {
   const [settings, setSettings] = useState<any>(null);
+  const [secrets, setSecrets] = useState({
+    binanceApiKey: "",
+    binanceApiSecret: "",
+    aiApiKey: "",
+  });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -410,7 +481,26 @@ function SettingsTab({ onRefresh }: { onRefresh: () => void }) {
     setError(null);
     setSaved(false);
     try {
-      await apiPut("/api/settings", settings);
+      await apiPut("/api/settings", {
+        binanceMode: settings.binanceMode || "SPOT",
+        testnet: settings.testnet ?? true,
+        aiBaseUrl: settings.aiBaseUrl || undefined,
+        aiModel: settings.aiModel || undefined,
+        aiTemperature: settings.aiTemperature ?? 0.7,
+        riskMaxAllocationPct: settings.riskMaxAllocationPct ?? 10,
+        riskMaxOpenPositions: settings.riskMaxOpenPositions ?? 5,
+        riskMaxLeverage: settings.riskMaxLeverage ?? 5,
+        riskDailyDrawdownKillPct: settings.riskDailyDrawdownKillPct ?? 5,
+        riskSlPct: settings.riskSlPct ?? 2,
+        riskTpPct: settings.riskTpPct ?? 4,
+        ...(secrets.binanceApiKey.trim()
+          ? { binanceApiKey: secrets.binanceApiKey.trim() }
+          : {}),
+        ...(secrets.binanceApiSecret.trim()
+          ? { binanceApiSecret: secrets.binanceApiSecret.trim() }
+          : {}),
+        ...(secrets.aiApiKey.trim() ? { aiApiKey: secrets.aiApiKey.trim() } : {}),
+      });
       setSaved(true);
     } catch (err: any) {
       setError(err.message);
@@ -453,9 +543,9 @@ function SettingsTab({ onRefresh }: { onRefresh: () => void }) {
               <label className="block text-xs font-medium text-gray-500 uppercase mb-2">Binance API Key</label>
               <input
                 type="text"
-                placeholder="••••••••"
-                defaultValue={settings.binanceApiKey || ""}
-                onChange={(e) => setSettings({ ...settings, binanceApiKey: e.target.value })}
+                value={secrets.binanceApiKey}
+                placeholder={settings.binanceApiKey ? "Saved — leave blank to keep" : "Required for first setup"}
+                onChange={(e) => setSecrets({ ...secrets, binanceApiKey: e.target.value })}
                 className="w-full px-3 py-2 rounded-lg border border-gray-200 bg-white/60 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
               />
             </div>
@@ -463,9 +553,50 @@ function SettingsTab({ onRefresh }: { onRefresh: () => void }) {
               <label className="block text-xs font-medium text-gray-500 uppercase mb-2">Binance API Secret</label>
               <input
                 type="password"
-                placeholder="••••••••"
-                defaultValue={settings.binanceApiSecret || ""}
-                onChange={(e) => setSettings({ ...settings, binanceApiSecret: e.target.value })}
+                value={secrets.binanceApiSecret}
+                placeholder={settings.binanceApiSecret ? "Saved — leave blank to keep" : "Required for first setup"}
+                onChange={(e) => setSecrets({ ...secrets, binanceApiSecret: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-gray-200 bg-white/60 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-4 rounded-2xl border border-white/50 bg-white/30 p-5">
+            <div>
+              <h3 className="font-semibold text-gray-800">AI provider</h3>
+              <p className="mt-1 text-sm text-gray-500">
+                Add a provider URL, model, and API key for agent decisions. The key is encrypted; leave it blank to keep a saved key.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-gray-500 uppercase mb-2">AI API URL</label>
+                <input
+                  type="url"
+                  value={settings.aiBaseUrl || ""}
+                  placeholder="https://integrate.api.nvidia.com/v1"
+                  onChange={(e) => setSettings({ ...settings, aiBaseUrl: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-gray-200 bg-white/60 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-500 uppercase mb-2">AI Model</label>
+                <input
+                  type="text"
+                  value={settings.aiModel || ""}
+                  placeholder="nvidia/nemotron-3.5-lightning-30b-a3b"
+                  onChange={(e) => setSettings({ ...settings, aiModel: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-gray-200 bg-white/60 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-gray-500 uppercase mb-2">AI API Key</label>
+              <input
+                type="password"
+                value={secrets.aiApiKey}
+                placeholder={settings.aiApiKey ? "Saved — leave blank to keep" : "Enter provider API key"}
+                onChange={(e) => setSecrets({ ...secrets, aiApiKey: e.target.value })}
                 className="w-full px-3 py-2 rounded-lg border border-gray-200 bg-white/60 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
               />
             </div>
@@ -603,7 +734,6 @@ function AgentsTab({ agentPerf, loading, onRefresh }: { agentPerf: any; loading:
         </div>
       </div>
 
-      {/* Graph: confidence over time */}
       <div className="bg-white/60 backdrop-blur-xl rounded-3xl border border-white/60 shadow-sm p-6">
         <h3 className="text-base font-bold text-gray-800 mb-4">Decision Confidence Over Time</h3>
         <div className="h-64 w-full">
@@ -611,7 +741,6 @@ function AgentsTab({ agentPerf, loading, onRefresh }: { agentPerf: any; loading:
         </div>
       </div>
 
-      {/* Timeline table */}
       <div className="bg-white/60 backdrop-blur-xl rounded-3xl border border-white/60 shadow-sm overflow-hidden">
         <div className="p-6 border-b border-white/60 flex items-center justify-between">
           <h3 className="text-base font-bold text-gray-800">Decision Timeline</h3>
@@ -657,7 +786,6 @@ function AgentsTab({ agentPerf, loading, onRefresh }: { agentPerf: any; loading:
 }
 
 function ConfidenceGraph({ timeline }: { timeline: any[] }) {
-  // Group by day, average confidence
   const data = timeline
     .slice()
     .reverse()
@@ -675,7 +803,6 @@ function ConfidenceGraph({ timeline }: { timeline: any[] }) {
 }
 
 function LineChart({ data }: { data: { name: string; confidence: number }[] }) {
-  // Simple SVG line chart (no external chart lib needed)
   if (data.length === 0) return <div className="h-full flex items-center justify-center text-gray-400 text-sm">No data</div>;
 
   const height = 260;
@@ -716,4 +843,3 @@ function LineChart({ data }: { data: { name: string; confidence: number }[] }) {
     </svg>
   );
 }
-

@@ -1,4 +1,5 @@
 import Fastify from "fastify";
+import fastifyCors from "@fastify/cors";
 import fastifyWebsocket from "@fastify/websocket";
 import { env } from "./config/env";
 import { authRoutes } from "./modules/auth/routes";
@@ -19,6 +20,11 @@ app.get("/health", async () => {
 let stopWorkersFn: (() => Promise<void>) | null = null;
 
 const start = async () => {
+  await app.register(fastifyCors, {
+    origin: ["http://localhost:3001", "http://127.0.0.1:3001"],
+    methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Authorization", "Content-Type"],
+  });
   console.log("[boot] registering websocket...");
   await app.register(fastifyWebsocket);
   console.log("[boot] registering auth routes...");

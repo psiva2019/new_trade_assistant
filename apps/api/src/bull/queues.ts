@@ -65,6 +65,8 @@ const DEFAULT_JOB_OPTS = {
  * Enqueue a full analysis flow:
  *   super-agent (parent) waits for ta-agent + sentiment-agent (children),
  *   then decides and may enqueue execution-agent.
+ *
+ * Sentiment is delayed by 3s to stagger LLM calls and reduce 429 provider overload.
  */
 export async function enqueueAnalysis(userId: string, symbol: string, interval = "1h") {
   if (!flowProducer) {
@@ -86,7 +88,7 @@ export async function enqueueAnalysis(userId: string, symbol: string, interval =
         name: "sentiment",
         queueName: "sentiment-agent",
         data: { userId, symbol, interval },
-        opts: DEFAULT_JOB_OPTS,
+        opts: { ...DEFAULT_JOB_OPTS, delay: 3000 },
       },
     ],
   });
