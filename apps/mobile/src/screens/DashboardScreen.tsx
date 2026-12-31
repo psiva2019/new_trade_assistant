@@ -25,6 +25,7 @@ import {
   fmtTokens,
   fmtUsdt,
   isDecisionError,
+  isOrderTakenRun,
   MODEL_SUGGESTIONS,
   type Position,
   type Report,
@@ -545,13 +546,18 @@ export function DashboardScreen({
           </TouchableOpacity>
         </View>
 
-        {decisionRuns.length === 0 ? (
-          <Text style={{ color: palette.textSubtle, fontSize: 13, textAlign: "center", paddingVertical: 16 }}>
-            No decisions yet. Tap Analyze or Auto Pick above.
-          </Text>
-        ) : (
+        {(() => {
+          const visibleRuns = decisionRuns.filter((r) => r.isRunning || isOrderTakenRun(r));
+          if (visibleRuns.length === 0) {
+            return (
+              <Text style={{ color: palette.textSubtle, fontSize: 13, textAlign: "center", paddingVertical: 16 }}>
+                No executed orders yet. Check Agents tab to inspect HOLD / skipped runs.
+              </Text>
+            );
+          }
+          return (
           <View style={{ gap: 10 }}>
-            {decisionRuns.map((run) => {
+            {visibleRuns.map((run) => {
               const flowAgents: string[] = [
                 ...(run.isAuto || run.steps.scanner ? ["scanner"] : []),
                 "ta",
@@ -695,7 +701,8 @@ export function DashboardScreen({
               );
             })}
           </View>
-        )}
+          );
+        })()}
       </View>
 
       {/* Positions (below Recent Decisions) */}

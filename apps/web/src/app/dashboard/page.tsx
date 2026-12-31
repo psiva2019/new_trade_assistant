@@ -174,6 +174,14 @@ function isDecisionError(d: Decision): boolean {
   return text.includes("error") || text.includes("timeout") || text.includes("unavailable") || Boolean(d.fallback);
 }
 
+function isOrderTakenRun(run: DecisionRun): boolean {
+  return Boolean(
+    run.executed ||
+      (run.steps.execution &&
+        (run.steps.execution.side === "BUY" || run.steps.execution.side === "SELL"))
+  );
+}
+
 function groupDecisionsIntoRuns(decisions: Decision[]): DecisionRun[] {
   const map = new Map<string, Decision[]>();
 
@@ -568,6 +576,7 @@ function DashboardContent({
     placeAbove: boolean;
   } | null>(null);
   const decisionRuns = mergeRunsWithActive(decisions, activeRuns, nowMs);
+  const recentOrderRuns = decisionRuns.filter((r) => r.isRunning || isOrderTakenRun(r));
   const hasRunningRuns = decisionRuns.some((r) => r.isRunning);
 
   // Prune completed or expired optimistic active runs once backend data catches up
@@ -1031,7 +1040,7 @@ function DashboardContent({
               )}
             </div>
             <p className="text-xs text-gray-500 mt-0.5">
-              One row per analysis run · hover an agent or model for details · click a row to expand & copy
+              Showing executed orders &amp; active runs · review HOLD / skipped runs in the Agents tab
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -1066,12 +1075,14 @@ function DashboardContent({
               </tr>
             </thead>
             <tbody>
-              {decisionRuns.length === 0 ? (
+              {recentOrderRuns.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="p-8 text-center text-gray-500">No decisions yet</td>
+                  <td colSpan={6} className="p-8 text-center text-gray-500">
+                    No executed orders yet. Check the Agents tab to review HOLD / skipped analysis runs.
+                  </td>
                 </tr>
               ) : (
-                decisionRuns.flatMap((run) => {
+                recentOrderRuns.flatMap((run) => {
                   const isExpanded = expandedRunKey === run.key;
                   const superStep = run.steps.super;
                   const flowAgents: string[] = [
@@ -1859,12 +1870,31 @@ function AgentsTab({
   const runs = groupDecisionsIntoRuns(decisions);
   const [expandedRunKey, setExpandedRunKey] = useState<string | null>(null);
   const [openPrompts, setOpenPrompts] = useState<Record<string, boolean>>({});
+  const [statusFilter, setStatusFilter] = useState<"taken" | "all" | "skipped">("taken");
+  const [coinFilter, setCoinFilter] = useState<string>("ALL");
+  const [fromDateTime, setFromDateTime] = useState<string>("");
+  const [toDateTime, setToDateTime] = useState<string>("");
+
+  const availableCoins = Array.from(new Set(runs.map((r) => r.symbol))).sort();
+  const fromMs = fromDateTime ? new Date(fromDateTime).getTime() : null;
+  const toMs = toDateTime ? new Date(toDateTime).getTime() : null;
+
+  const filteredRuns = runs.filter((run) => {
+    const taken = isOrderTakenRun(run);
+    if (statusFilter === "taken" && !taken) return false;
+    if (statusFilter === "skipped" && taken) return false;
+    if (coinFilter !== "ALL" && run.symbol !== coinFilter) return false;
+    const t = new Date(run.latestAt).getTime();
+    if (fromMs !== null && Number.isFinite(fromMs) && t < fromMs) return false;
+    if (toMs !== null && Number.isFinite(toMs) && t > toMs) return false;
+    return true;
+  });
 
   useEffect(() => {
-    if (!expandedRunKey && runs.length > 0) {
-      setExpandedRunKey(runs[0].key);
+    if (filteredRuns.length > 0 && !filteredRuns.some((r) => r.key === expandedRunKey)) {
+      setExpandedRunKey(filteredRuns[0].key);
     }
-  }, [expandedRunKey, runs]);
+  }, [expandedRunKey, filteredRuns]);
 
   if (loading) {
     return (
@@ -2076,24 +2106,127 @@ function AgentsTab({
         </div>
       </div>
 
+      {/* Separate Filter Section for Inspector */}
+      <div className="bg-white/60 backdrop-blur-xl rounded-3xl border border-white/60 shadow-sm p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div>
+            <h3 className="text-sm font-bold text-gray-800">Inspector Filters</h3>
+            <p className="text-[11px] text-gray-500">
+              Total tokens &amp; cost above always include all runs (executed, HOLD &amp; skipped)
+            </p>
+          </div>
+          <div className="flex items-center gap-3 text-xs">
+            <span className="text-gray-500">
+              Showing <strong className="text-gray-800">{filteredRuns.length}</strong> of{" "}
+              <strong className="text-gray-800">{runs.length}</strong> runs
+            </span>
+            {(statusFilter !== "taken" || coinFilter !== "ALL" || fromDateTime || toDateTime) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter("taken");
+                  setCoinFilter("ALL");
+                  setFromDateTime("");
+                  setToDateTime("");
+                }}
+                className="text-blue-600 hover:text-blue-800 underline"
+              >
+                Reset
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+          <div className="md:col-span-4">
+            <label className="block text-[10px] font-semibold uppercase text-gray-500 mb-1">
+              Outcome
+            </label>
+            <div className="flex gap-1.5">
+              {(
+                [
+                  { key: "taken", label: "Orders Taken" },
+                  { key: "skipped", label: "HOLD / Skipped" },
+                  { key: "all", label: "All Runs" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setStatusFilter(opt.key)}
+                  className={`flex-1 px-2.5 py-2 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap ${
+                    statusFilter === opt.key
+                      ? "bg-blue-50 border-gray-200 text-blue-600"
+                      : "bg-white/60 border-gray-200 text-gray-600 hover:bg-gray-50/50"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="md:col-span-2">
+            <label className="block text-[10px] font-semibold uppercase text-gray-500 mb-1">
+              Coin
+            </label>
+            <select
+              value={coinFilter}
+              onChange={(e) => setCoinFilter(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-white/60 text-xs focus:ring-2 focus:ring-blue-500 outline-none"
+            >
+              <option value="ALL">All Coins</option>
+              {availableCoins.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="md:col-span-3">
+            <label className="block text-[10px] font-semibold uppercase text-gray-500 mb-1">
+              From (Date &amp; Time)
+            </label>
+            <input
+              type="datetime-local"
+              value={fromDateTime}
+              onChange={(e) => setFromDateTime(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-white/60 text-xs focus:ring-2 focus:ring-blue-500 outline-none"
+            />
+          </div>
+          <div className="md:col-span-3">
+            <label className="block text-[10px] font-semibold uppercase text-gray-500 mb-1">
+              To (Date &amp; Time)
+            </label>
+            <input
+              type="datetime-local"
+              value={toDateTime}
+              onChange={(e) => setToDateTime(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-white/60 text-xs focus:ring-2 focus:ring-blue-500 outline-none"
+            />
+          </div>
+        </div>
+      </div>
+
       {/* Per-Run Agent Prompt, Token & Cost Inspector */}
       <div className="bg-white/60 backdrop-blur-xl rounded-3xl border border-white/60 shadow-sm overflow-hidden">
         <div className="p-6 border-b border-white/60 flex items-center justify-between flex-wrap gap-2">
           <div>
             <h3 className="text-lg font-bold text-gray-800">Agent Prompt, Token &amp; Cost Inspector</h3>
             <p className="text-xs text-gray-500 mt-0.5">
-              Expand any analysis run to inspect the exact prompt, model, token breakdown, latency, and estimated cost per agent
+              Expand any run to inspect full date/time timestamp, exact prompt, model, tokens, latency, and estimated cost per agent
             </p>
           </div>
         </div>
 
         <div className="divide-y divide-gray-100/50">
-          {runs.length === 0 ? (
+          {filteredRuns.length === 0 ? (
             <div className="p-8 text-center text-gray-500 text-sm">
-              No analysis runs yet. Trigger Analyze or Auto Pick from the Dashboard.
+              {statusFilter === "taken"
+                ? "No executed orders match these filters. Switch Outcome to HOLD / Skipped or All Runs to review why orders were not taken."
+                : "No analysis runs match the selected filters."}
             </div>
           ) : (
-            runs.map((run) => {
+            filteredRuns.map((run) => {
               const isOpen = expandedRunKey === run.key;
               const runTokens = run.allSteps.reduce((acc, s) => acc + (s.totalTokens ?? 0), 0);
               const runCost = run.allSteps.reduce((acc, s) => acc + (s.costUsd ?? 0), 0);
@@ -2118,8 +2251,24 @@ function AgentsTab({
                       >
                         {run.isAuto ? "AUTO" : "MANUAL"}
                       </span>
-                      <span className="text-xs text-gray-500">
-                        {new Date(run.latestAt).toLocaleString()}
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border border-gray-200 ${
+                          isOrderTakenRun(run)
+                            ? "bg-emerald-50 text-emerald-600"
+                            : "bg-gray-100 text-gray-600"
+                        }`}
+                      >
+                        {isOrderTakenRun(run) ? "ORDER TAKEN" : "NOT TAKEN"}
+                      </span>
+                      <span className="text-xs font-mono text-gray-500">
+                        {new Date(run.latestAt).toLocaleString(undefined, {
+                          year: "numeric",
+                          month: "2-digit",
+                          day: "2-digit",
+                          hour: "2-digit",
+                          minute: "2-digit",
+                          second: "2-digit",
+                        })}
                       </span>
                       {run.models.length > 0 && (
                         <span className="text-[11px] font-mono text-gray-500">
@@ -2184,6 +2333,16 @@ function AgentsTab({
                                     {step.latencyMs}ms
                                   </span>
                                 )}
+                                <span className="font-mono text-[10px] text-gray-400">
+                                  {new Date(step.createdAt).toLocaleString(undefined, {
+                                    year: "numeric",
+                                    month: "2-digit",
+                                    day: "2-digit",
+                                    hour: "2-digit",
+                                    minute: "2-digit",
+                                    second: "2-digit",
+                                  })}
+                                </span>
                               </div>
                               <div className="flex items-center gap-3">
                                 {step.prompt && (

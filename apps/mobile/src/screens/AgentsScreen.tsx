@@ -15,6 +15,7 @@ import {
   fmtCost,
   fmtTokens,
   isDecisionError,
+  isOrderTakenRun,
 } from "../types";
 
 interface Props {
@@ -40,8 +41,19 @@ export function AgentsScreen({
   refreshing,
   onRefresh,
 }: Props) {
-  const [expandedRunKey, setExpandedRunKey] = useState<string | null>(decisionRuns[0]?.key ?? null);
+  const [expandedRunKey, setExpandedRunKey] = useState<string | null>(null);
   const [openPrompts, setOpenPrompts] = useState<Record<string, boolean>>({});
+  const [statusFilter, setStatusFilter] = useState<"taken" | "skipped" | "all">("taken");
+  const [coinFilter, setCoinFilter] = useState<string>("ALL");
+
+  const availableCoins = Array.from(new Set(decisionRuns.map((r) => r.symbol))).sort();
+  const filteredRuns = decisionRuns.filter((run) => {
+    const taken = isOrderTakenRun(run);
+    if (statusFilter === "taken" && !taken) return false;
+    if (statusFilter === "skipped" && taken) return false;
+    if (coinFilter !== "ALL" && run.symbol !== coinFilter) return false;
+    return true;
+  });
 
   const totals = agentPerf?.totals ?? {
     totalTokens: 0,
@@ -180,16 +192,79 @@ export function AgentsScreen({
       <View style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
         <Text style={[styles.cardTitle, { color: palette.text }]}>Prompt, Token &amp; Cost Inspector</Text>
         <Text style={{ fontSize: 12, color: palette.textSubtle }}>
-          Expand any run to inspect each agent's prompt, model, token usage, latency, and cost.
+          Totals above include all runs. Filter below to inspect orders taken or review HOLD / skipped runs.
         </Text>
 
-        {decisionRuns.length === 0 ? (
+        <View style={{ flexDirection: "row", gap: 6 }}>
+          {(
+            [
+              { key: "taken", label: "Orders Taken" },
+              { key: "skipped", label: "HOLD / Skip" },
+              { key: "all", label: "All" },
+            ] as const
+          ).map((opt) => (
+            <TouchableOpacity
+              key={opt.key}
+              onPress={() => setStatusFilter(opt.key)}
+              style={{
+                flex: 1,
+                paddingVertical: 7,
+                borderRadius: 9,
+                borderWidth: 1,
+                alignItems: "center",
+                backgroundColor: statusFilter === opt.key ? palette.surfaceAccent : palette.surfaceAlt,
+                borderColor: statusFilter === opt.key ? palette.primary : palette.border,
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 11,
+                  fontWeight: "700",
+                  color: statusFilter === opt.key ? palette.primary : palette.textMuted,
+                }}
+              >
+                {opt.label}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+          {["ALL", ...availableCoins].map((coin) => (
+            <TouchableOpacity
+              key={coin}
+              onPress={() => setCoinFilter(coin)}
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 4,
+                borderRadius: 999,
+                borderWidth: 1,
+                backgroundColor: coinFilter === coin ? palette.surfaceAccent : palette.surfaceAlt,
+                borderColor: coinFilter === coin ? palette.primary : palette.border,
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 11,
+                  fontWeight: "600",
+                  color: coinFilter === coin ? palette.primary : palette.textMuted,
+                }}
+              >
+                {coin === "ALL" ? "All Coins" : coin}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+
+        {filteredRuns.length === 0 ? (
           <Text style={{ color: palette.textSubtle, fontSize: 13, textAlign: "center", paddingVertical: 14 }}>
-            No analysis runs yet.
+            {statusFilter === "taken"
+              ? "No executed orders match these filters. Tap HOLD / Skip or All to review why orders were not taken."
+              : "No runs match the selected filters."}
           </Text>
         ) : (
           <View style={{ gap: 8 }}>
-            {decisionRuns.map((run) => {
+            {filteredRuns.map((run) => {
               const isOpen = expandedRunKey === run.key;
               const runTokens = run.allSteps.reduce((acc, s) => acc + (s.totalTokens ?? 0), 0);
               const runCost = run.allSteps.reduce((acc, s) => acc + (s.costUsd ?? 0), 0);

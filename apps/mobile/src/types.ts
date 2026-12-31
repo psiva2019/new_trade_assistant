@@ -191,6 +191,14 @@ export function isDecisionError(d: Decision): boolean {
   );
 }
 
+export function isOrderTakenRun(run: DecisionRun): boolean {
+  return Boolean(
+    run.executed ||
+      (run.steps.execution &&
+        (run.steps.execution.side === "BUY" || run.steps.execution.side === "SELL"))
+  );
+}
+
 export function groupDecisionsIntoRuns(decisions: Decision[]): DecisionRun[] {
   const map = new Map<string, Decision[]>();
   for (const d of decisions) {
