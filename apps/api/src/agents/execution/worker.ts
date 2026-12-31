@@ -74,11 +74,23 @@ async function runSpotExecution(
     return { executed: false, skipped: true, market: "SPOT", reason };
   };
 
-  const account = await ctx.binance.account();
-  const balances: any[] = account.balances || [];
+  let account = await ctx.binance.account();
+  let balances: any[] = account.balances || [];
   const asset = symbol.endsWith("USDT") ? symbol.slice(0, -4) : symbol;
-  const freeUsdt = Number(balances.find((b) => b.asset === "USDT")?.free ?? 0);
-  const freeBase = Number(balances.find((b) => b.asset === asset)?.free ?? 0);
+  let freeUsdt = Number(balances.find((b) => b.asset === "USDT")?.free ?? 0);
+  let freeBase = Number(balances.find((b) => b.asset === asset)?.free ?? 0);
+
+  // When closing an existing Spot LONG, cancel open OCO/SL/TP orders first so the base balance is unlocked
+  if (action === "CLOSE_LONG") {
+    try {
+      await ctx.binance.cancelAllSpotOpenOrders(symbol);
+      account = await ctx.binance.account();
+      balances = account.balances || [];
+      freeBase = Number(balances.find((b) => b.asset === asset)?.free ?? 0);
+    } catch {
+      // -2011 means no open orders exist; continue with current freeBase
+    }
+  }
 
   const priceRes = await ctx.binance.get<{ price: string }>("/api/v3/ticker/price", { symbol });
   const price = Number(priceRes.price);
@@ -93,17 +105,24 @@ async function runSpotExecution(
 
   const filters: any[] = symbolInfo.filters || [];
   const lot = filters.find((f) => f.filterType === "LOT_SIZE");
+  const priceFilter = filters.find((f) => f.filterType === "PRICE_FILTER");
   const notional = filters.find((f) => f.filterType === "NOTIONAL" || f.filterType === "MIN_NOTIONAL");
   const stepSize = lot?.stepSize ?? "0.00000001";
+  const tickSize = priceFilter?.tickSize ?? "0.01";
   const minQty = Number(lot?.minQty ?? 0);
   const minNotional = Number(notional?.minNotional ?? 10);
 
   let bumpedToMinNotional = false;
   let targetNotional = freeUsdt * (ctx.risk.maxAllocationPct / 100);
-  if (action === "OPEN_LONG" && targetNotional < minNotional) {
-    const safeMin = minNotional * 1.02;
-    if (freeUsdt >= safeMin) {
-      targetNotional = safeMin;
+  // Ensure the entry is large enough that even the SL limit order (below entry + fee + 0.3% cushion) clears minNotional
+  const slNotionalFactor = 1 + (Math.max(0, ctx.risk.slPct) + 1.5) / 100;
+  const minEntryForOco = minNotional * slNotionalFactor;
+  if (action === "OPEN_LONG" && targetNotional < minEntryForOco) {
+    if (freeUsdt >= minEntryForOco) {
+      targetNotional = minEntryForOco;
+      bumpedToMinNotional = true;
+    } else if (freeUsdt >= minNotional * 1.02) {
+      targetNotional = minNotional * 1.02;
       bumpedToMinNotional = true;
     } else if (freeUsdt >= minNotional) {
       targetNotional = freeUsdt;
@@ -157,14 +176,64 @@ async function runSpotExecution(
 
   let positionNote = "";
   if (action === "OPEN_LONG") {
-    const slPrice = avgPrice * (1 - ctx.risk.slPct / 100);
-    const tpPrice = avgPrice * (1 + ctx.risk.tpPct / 100);
+    const tickNum = Number(tickSize);
+    const tpStr = roundPriceToTick(avgPrice * (1 + ctx.risk.tpPct / 100), tickSize);
+    const slStr = roundPriceToTick(avgPrice * (1 - ctx.risk.slPct / 100), tickSize);
+    const slLimitRaw = Math.min(
+      avgPrice * (1 - ctx.risk.slPct / 100) * 0.997,
+      Number(slStr) - (Number.isFinite(tickNum) && tickNum > 0 ? tickNum : 0)
+    );
+    const slLimitStr = roundPriceToTick(slLimitRaw, tickSize);
+    const slPrice = Number(slStr);
+    const tpPrice = Number(tpStr);
+
+    // Re-read freeBase after the MARKET BUY fills so base-asset fees don't cause OCO -2010 insufficient balance
+    let ocoQtyNum = filledQty;
+    try {
+      const freshAcc = await ctx.binance.account();
+      const freshFree = Number((freshAcc.balances || []).find((b: any) => b.asset === asset)?.free ?? filledQty);
+      if (Number.isFinite(freshFree) && freshFree > 0) {
+        ocoQtyNum = Math.min(filledQty, freshFree);
+      }
+    } catch {
+      // Fall back to filledQty
+    }
+    const ocoQty = roundDownToStep(ocoQtyNum, stepSize);
+
+    let slTpNote = "";
+    if (ctx.risk.slPct > 0 && ctx.risk.tpPct > 0) {
+      if (
+        Number(ocoQty) >= minQty &&
+        Number(ocoQty) * Number(slLimitStr) >= minNotional &&
+        tpPrice > avgPrice &&
+        slPrice < avgPrice &&
+        Number(slLimitStr) < slPrice
+      ) {
+        try {
+          const oco = await ctx.binance.placeSpotOcoOrder(
+            symbol,
+            ocoQty,
+            tpStr,
+            slStr,
+            slLimitStr
+          );
+          slTpNote = ` [OCO #${oco?.orderListId ?? "?"} placed: SL ${slStr} (lim ${slLimitStr}) / TP ${tpStr} qty ${ocoQty}]`;
+        } catch (err: any) {
+          slTpNote = ` [OCO FAILED: ${String(err?.message ?? "error").slice(0, 140)}]`;
+        }
+      } else {
+        slTpNote = ` [OCO skipped: qty ${ocoQty} or limit notional ${(Number(ocoQty) * Number(slLimitStr)).toFixed(2)} below min ${minNotional}]`;
+      }
+    } else {
+      slTpNote = " [SL/TP disabled (0%)]";
+    }
+
     await query(
       `INSERT INTO positions (user_id, market, symbol, side, entry_price, quantity, leverage, sl_price, tp_price, status)
        VALUES ($1, 'SPOT', $2, 'LONG', $3, $4, 1, $5, $6, 'open')`,
-      [userId, symbol, avgPrice, filledQty, slPrice, tpPrice]
+      [userId, symbol, avgPrice, Number(ocoQty) > 0 ? Number(ocoQty) : filledQty, slPrice, tpPrice]
     );
-    positionNote = `opened SPOT LONG ${filledQty} @ ${avgPrice.toFixed(2)} (SL ${slPrice.toFixed(2)} / TP ${tpPrice.toFixed(2)}, DB-only)`;
+    positionNote = `opened SPOT LONG ${filledQty} @ ${avgPrice.toFixed(2)} (SL ${slStr} / TP ${tpStr})${slTpNote}`;
   } else {
     const entry = Number(existing.entry_price);
     const closedQty = Math.min(Number(existing.quantity), filledQty);
@@ -363,35 +432,53 @@ async function runFuturesExecution(
       [userId, symbol, posSide, avgPrice, filledQty, leverage, slPrice, tpPrice]
     );
 
-    // Best-effort protective reduce-only SL & TP orders (never retry the entry order)
+    // Best-effort protective reduce-only SL & TP conditional algo orders (POST /fapi/v1/algoOrder)
     const slTpParts: string[] = [];
     if (ctx.risk.slPct > 0) {
-      try {
-        await ctx.binance.futuresPlaceOrder(symbol, exitSide, "STOP_MARKET", quantity, {
-          stopPrice: slStr,
-          reduceOnly: true,
-          workingType: "MARK_PRICE",
-        });
-        slTpParts.push(`SL ${slStr} placed`);
-      } catch (err: any) {
-        slTpParts.push(`SL failed (${String(err?.message ?? "error").slice(0, 60)})`);
+      const slValid = posSide === "LONG" ? slPrice < avgPrice : slPrice > avgPrice;
+      if (slValid) {
+        try {
+          const slOrder = await ctx.binance.futuresPlaceConditionalOrder(
+            symbol,
+            exitSide,
+            "STOP_MARKET",
+            quantity,
+            slStr,
+            "MARK_PRICE"
+          );
+          slTpParts.push(`SL ${slStr} placed (#${slOrder?.algoId ?? slOrder?.orderId ?? "?"})`);
+        } catch (err: any) {
+          slTpParts.push(`SL FAILED (${String(err?.message ?? "error").slice(0, 140)})`);
+        }
+      } else {
+        slTpParts.push(`SL skipped (invalid trigger ${slStr} vs ${avgPrice.toFixed(2)})`);
       }
     }
     if (ctx.risk.tpPct > 0) {
-      try {
-        await ctx.binance.futuresPlaceOrder(symbol, exitSide, "TAKE_PROFIT_MARKET", quantity, {
-          stopPrice: tpStr,
-          reduceOnly: true,
-          workingType: "MARK_PRICE",
-        });
-        slTpParts.push(`TP ${tpStr} placed`);
-      } catch (err: any) {
-        slTpParts.push(`TP failed (${String(err?.message ?? "error").slice(0, 60)})`);
+      const tpValid = posSide === "LONG" ? tpPrice > avgPrice : tpPrice < avgPrice;
+      if (tpValid) {
+        try {
+          const tpOrder = await ctx.binance.futuresPlaceConditionalOrder(
+            symbol,
+            exitSide,
+            "TAKE_PROFIT_MARKET",
+            quantity,
+            tpStr,
+            "MARK_PRICE"
+          );
+          slTpParts.push(`TP ${tpStr} placed (#${tpOrder?.algoId ?? tpOrder?.orderId ?? "?"})`);
+        } catch (err: any) {
+          slTpParts.push(`TP FAILED (${String(err?.message ?? "error").slice(0, 140)})`);
+        }
+      } else {
+        slTpParts.push(`TP skipped (invalid trigger ${tpStr} vs ${avgPrice.toFixed(2)})`);
       }
     }
     slTpNote = slTpParts.length > 0 ? ` [${slTpParts.join(", ")}]` : "";
     positionNote = `opened FUTURES ${posSide} ${leverage}x ${filledQty} @ ${avgPrice.toFixed(2)} (SL ${slStr} / TP ${tpStr})${slTpNote}`;
   } else {
+    // Cancel any leftover conditional SL/TP algo orders after closing the Futures position
+    await ctx.binance.futuresCancelAllOpenOrders(symbol).catch(() => {});
     const entry = Number(existing.entry_price);
     const closedQty = Math.min(Number(existing.quantity), filledQty);
     const pnl =

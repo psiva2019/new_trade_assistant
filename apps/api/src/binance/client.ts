@@ -296,4 +296,73 @@ export class BinanceClient {
     }
     return this.signed<any>("POST", "/api/v3/order", params);
   }
+
+  /** Place a Spot OCO sell order (Take Profit + Stop Loss) for an open LONG position. */
+  async placeSpotOcoOrder(
+    symbol: string,
+    quantity: string,
+    tpPrice: string,
+    slStopPrice: string,
+    slLimitPrice: string
+  ) {
+    return this.signed<any>("POST", "/api/v3/orderList/oco", {
+      symbol,
+      side: "SELL",
+      quantity,
+      aboveType: "LIMIT_MAKER",
+      abovePrice: tpPrice,
+      belowType: "STOP_LOSS_LIMIT",
+      belowStopPrice: slStopPrice,
+      belowPrice: slLimitPrice,
+      belowTimeInForce: "GTC",
+    });
+  }
+
+  /** Cancel all open Spot orders (including active OCO order lists) for a symbol. */
+  async cancelAllSpotOpenOrders(symbol: string) {
+    return this.signed<any>("DELETE", "/api/v3/openOrders", { symbol });
+  }
+
+  /**
+   * Place a USD-M Futures conditional SL/TP order via the Algo Order API (POST /fapi/v1/algoOrder).
+   * Falls back to legacy POST /fapi/v1/order only if the endpoint returns 404 (older testnet).
+   */
+  async futuresPlaceConditionalOrder(
+    symbol: string,
+    side: "BUY" | "SELL",
+    type: "STOP_MARKET" | "TAKE_PROFIT_MARKET",
+    quantity: string,
+    triggerPrice: string,
+    workingType: "MARK_PRICE" | "CONTRACT_PRICE" = "MARK_PRICE"
+  ) {
+    try {
+      return await this.signedFutures<any>("POST", "/fapi/v1/algoOrder", {
+        algoType: "CONDITIONAL",
+        symbol,
+        side,
+        type,
+        triggerPrice,
+        quantity,
+        reduceOnly: "true",
+        workingType,
+      });
+    } catch (err: any) {
+      if (/\(404\)/.test(String(err?.message ?? ""))) {
+        return this.futuresPlaceOrder(symbol, side, type, quantity, {
+          stopPrice: triggerPrice,
+          reduceOnly: true,
+          workingType,
+        });
+      }
+      throw err;
+    }
+  }
+
+  /** Cancel all open USD-M Futures standard and conditional algo orders for a symbol. */
+  async futuresCancelAllOpenOrders(symbol: string) {
+    await Promise.allSettled([
+      this.signedFutures<any>("DELETE", "/fapi/v1/algoOpenOrders", { symbol }),
+      this.signedFutures<any>("DELETE", "/fapi/v1/allOpenOrders", { symbol }),
+    ]);
+  }
 }

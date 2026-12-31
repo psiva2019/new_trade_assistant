@@ -3,6 +3,7 @@
     "name": "Binance Trader",
     "slug": "binance-trader",
     "scheme": "binancetrader",
+    "icon": "./assets/icon.png",
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
@@ -14,7 +15,6 @@
       }
     },
     "plugins": [
-      "expo-notifications",
       [
         "expo-local-authentication",
         {
