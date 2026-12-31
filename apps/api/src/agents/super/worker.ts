@@ -10,6 +10,10 @@ interface SuperJobData {
   userId: string;
   symbol: string;
   interval?: string;
+  runId?: string;
+  model?: string;
+  fallbackModel?: string;
+  binanceMode?: "SPOT" | "FUTURES" | "BOTH";
 }
 
 interface SuperResult extends AgentVote {
@@ -22,23 +26,46 @@ interface SuperResult extends AgentVote {
 async function recordTrace(
   userId: string,
   symbol: string,
-  vote: AgentVote
+  vote: AgentVote,
+  runId?: string
 ): Promise<string> {
   const rows = (await query(
-    "INSERT INTO decision_traces (user_id, symbol, side, agent, confidence, reasoning) VALUES ($1, $2, $3, 'super', $4, $5) RETURNING id",
-    [userId, symbol, vote.side, vote.confidence, vote.reasoning]
+    `INSERT INTO decision_traces
+      (user_id, run_id, symbol, side, agent, confidence, reasoning, model, prompt, input_tokens, output_tokens, thought_tokens, total_tokens, cost_usd, latency_ms)
+     VALUES ($1, $2, $3, $4, 'super', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id`,
+    [
+      userId,
+      runId ?? null,
+      symbol,
+      vote.side,
+      vote.confidence,
+      vote.reasoning,
+      vote.model ?? null,
+      vote.prompt ?? null,
+      vote.inputTokens ?? null,
+      vote.outputTokens ?? null,
+      vote.thoughtTokens ?? null,
+      vote.totalTokens ?? null,
+      vote.costUsd ?? null,
+      vote.latencyMs ?? null,
+    ]
   )) as any[];
   return rows[0].id as string;
 }
 
 async function runSuper(job: Job<SuperJobData>): Promise<SuperResult> {
-  const { userId, symbol } = job.data;
+  const { userId, symbol, runId, model, fallbackModel, binanceMode } = job.data;
   const ctx = await loadAgentContext(userId);
+  const ai = {
+    ...ctx.ai,
+    ...(model ? { model } : {}),
+    ...(fallbackModel ? { fallbackModel } : {}),
+  };
 
   // Global kill-switch: no analysis, no execution.
   if (ctx.paused) {
     const vote = hold("Kill-switch active (trading paused) — HOLD");
-    const traceId = await recordTrace(userId, symbol, vote);
+    const traceId = await recordTrace(userId, symbol, vote, runId);
     return { ...vote, agent: "super", action: "PAUSED", queuedExecution: false, traceId };
   }
 
@@ -59,12 +86,12 @@ async function runSuper(job: Job<SuperJobData>): Promise<SuperResult> {
       `Synthesize both signals. Choose BUY or SELL only when you are confident (>= ${MIN_CONFIDENCE}); otherwise HOLD.`,
       `Reply with JSON only.`,
     ].join("\n");
-    vote = await aiVote(ctx.ai, prompt, {
+    vote = await aiVote(ai, prompt, {
       defaultReason: "super agent",
       retry: {
         maxRetries: 3,
         baseDelayMs: 2000,
-        fallbackModel: ctx.ai.fallbackModel,
+        fallbackModel: ai.fallbackModel,
       },
     });
   }
@@ -72,13 +99,13 @@ async function runSuper(job: Job<SuperJobData>): Promise<SuperResult> {
   // Enforce minimum confidence threshold.
   if (vote.side !== "HOLD" && vote.confidence < MIN_CONFIDENCE) {
     vote = {
+      ...vote,
       side: "HOLD",
-      confidence: vote.confidence,
       reasoning: `Confidence ${vote.confidence} below threshold ${MIN_CONFIDENCE} (proposed ${vote.side}) — HOLD. ${vote.reasoning}`,
     };
   }
 
-  const traceId = await recordTrace(userId, symbol, vote);
+  const traceId = await recordTrace(userId, symbol, vote, runId);
 
   if (vote.side === "BUY" || vote.side === "SELL") {
     const { executionQueue } = getQueues();
@@ -86,11 +113,13 @@ async function runSuper(job: Job<SuperJobData>): Promise<SuperResult> {
       "execute",
       {
         userId,
+        runId,
         symbol,
         side: vote.side,
         confidence: vote.confidence,
         reasoning: vote.reasoning,
         traceId,
+        ...(binanceMode ? { binanceMode } : {}),
       },
       {
         // Never auto-retry an order job — avoids duplicate orders.

@@ -8,6 +8,9 @@ interface SentimentJobData {
   userId: string;
   symbol?: string;
   interval?: string;
+  runId?: string;
+  model?: string;
+  fallbackModel?: string;
 }
 
 interface NewsItem {
@@ -85,8 +88,13 @@ function formatNewsForPrompt(news: NewsItem[]): string {
 }
 
 async function runSentiment(job: Job<SentimentJobData>): Promise<SentimentResult> {
-  const { userId, symbol = "MARKET" } = job.data;
+  const { userId, symbol = "MARKET", runId, model, fallbackModel } = job.data;
   const ctx = await loadAgentContext(userId);
+  const ai = {
+    ...ctx.ai,
+    ...(model ? { model } : {}),
+    ...(fallbackModel ? { fallbackModel } : {}),
+  };
   let vote: AgentVote;
   let fearGreed: { value: number; classification: string } | null = null;
   let news: NewsItem[] = [];
@@ -124,12 +132,12 @@ async function runSentiment(job: Job<SentimentJobData>): Promise<SentimentResult
       );
 
       const prompt = promptParts.join("\n");
-      vote = await aiVote(ctx.ai, prompt, {
+      vote = await aiVote(ai, prompt, {
         defaultReason: "sentiment agent",
         retry: {
           maxRetries: 3,
           baseDelayMs: 2000,
-          fallbackModel: ctx.ai.fallbackModel,
+          fallbackModel: ai.fallbackModel,
         },
       });
     }
@@ -138,8 +146,26 @@ async function runSentiment(job: Job<SentimentJobData>): Promise<SentimentResult
   }
 
   await query(
-    "INSERT INTO decision_traces (user_id, symbol, side, agent, confidence, reasoning) VALUES ($1, $2, $3, $4, $5, $6)",
-    [userId, symbol, vote.side, "sentiment", vote.confidence, vote.reasoning]
+    `INSERT INTO decision_traces
+      (user_id, run_id, symbol, side, agent, confidence, reasoning, model, prompt, input_tokens, output_tokens, thought_tokens, total_tokens, cost_usd, latency_ms)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+    [
+      userId,
+      runId ?? null,
+      symbol,
+      vote.side,
+      "sentiment",
+      vote.confidence,
+      vote.reasoning,
+      vote.model ?? null,
+      vote.prompt ?? null,
+      vote.inputTokens ?? null,
+      vote.outputTokens ?? null,
+      vote.thoughtTokens ?? null,
+      vote.totalTokens ?? null,
+      vote.costUsd ?? null,
+      vote.latencyMs ?? null,
+    ]
   );
 
   return { ...vote, agent: "sentiment", fearGreed: fearGreed ?? undefined, news: news.length > 0 ? news : undefined };

@@ -5,16 +5,31 @@ type Params = Record<string, string | number | boolean | undefined>;
 
 export class BinanceClient {
   private baseURL: string;
+  private futuresBaseURL: string;
   private apiKey?: string;
   private secret?: string;
+  private futuresApiKey?: string;
+  private futuresSecret?: string;
   private timeOffsetMs: number | null = null;
+  private futuresTimeOffsetMs: number | null = null;
   public readonly testnet: boolean;
 
-  constructor(apiKey?: string, secret?: string, testnet = true) {
+  constructor(
+    apiKey?: string,
+    secret?: string,
+    testnet = true,
+    futuresApiKey?: string,
+    futuresSecret?: string
+  ) {
     this.apiKey = apiKey;
     this.secret = secret;
+    this.futuresApiKey = futuresApiKey;
+    this.futuresSecret = futuresSecret;
     this.testnet = testnet;
     this.baseURL = testnet ? env.BINANCE_TESTNET_REST_URL : env.BINANCE_REST_URL;
+    this.futuresBaseURL = testnet
+      ? "https://testnet.binancefuture.com"
+      : "https://fapi.binance.com";
   }
 
   static fromEnv(testnet = true) {
@@ -22,23 +37,33 @@ export class BinanceClient {
       return new BinanceClient(
         env.BINANCE_TESTNET_API_KEY || env.BINANCE_API_KEY,
         env.BINANCE_TESTNET_API_SECRET || env.BINANCE_API_SECRET,
-        true
+        true,
+        env.BINANCE_TESTNET_FUTURES_API_KEY || env.BINANCE_FUTURES_API_KEY,
+        env.BINANCE_TESTNET_FUTURES_API_SECRET || env.BINANCE_FUTURES_API_SECRET
       );
     }
-    return new BinanceClient(env.BINANCE_API_KEY, env.BINANCE_API_SECRET, false);
+    return new BinanceClient(
+      env.BINANCE_API_KEY,
+      env.BINANCE_API_SECRET,
+      false,
+      env.BINANCE_FUTURES_API_KEY,
+      env.BINANCE_FUTURES_API_SECRET
+    );
   }
 
-  private headers(): Record<string, string> {
+  private headers(key?: string): Record<string, string> {
     const h: Record<string, string> = {};
-    if (this.apiKey) h["X-MBX-APIKEY"] = this.apiKey;
+    const k = key ?? this.apiKey;
+    if (k) h["X-MBX-APIKEY"] = k;
     return h;
   }
 
-  private sign(query: string): string {
-    if (!this.secret) {
+  private sign(query: string, secret?: string): string {
+    const s = secret ?? this.secret;
+    if (!s) {
       throw new Error("BINANCE_API_SECRET is not set");
     }
-    return crypto.createHmac("sha256", this.secret).update(query).digest("hex");
+    return crypto.createHmac("sha256", s).update(query).digest("hex");
   }
 
   private async doFetch(url: string, init?: RequestInit): Promise<Response> {
@@ -140,8 +165,116 @@ export class BinanceClient {
     return this.get("/api/v3/exchangeInfo", symbol ? { symbol } : undefined);
   }
 
+  /** Public (unsigned) GET request against USD-M Futures REST API. */
+  async futuresGet<T>(path: string, params?: Params): Promise<T> {
+    const url = new URL(`${this.futuresBaseURL}${path}`);
+    if (params) {
+      for (const [k, v] of Object.entries(params)) {
+        if (v !== undefined) url.searchParams.set(k, String(v));
+      }
+    }
+    const res = await this.doFetch(url.toString(), {
+      headers: this.headers(this.futuresApiKey || this.apiKey),
+    });
+    return this.parse<T>(res);
+  }
+
+  /** Signed USD-M Futures request against fapi.binance.com / testnet.binancefuture.com. */
+  async signedFutures<T>(
+    method: "GET" | "POST" | "DELETE",
+    path: string,
+    params?: Params
+  ): Promise<T> {
+    const fKey = this.futuresApiKey || this.apiKey;
+    const fSecret = this.futuresSecret || this.secret;
+    if (!fKey || !fSecret) {
+      throw new Error("BINANCE_FUTURES_API_KEY / BINANCE_FUTURES_API_SECRET are not set");
+    }
+    const p: Record<string, string> = {};
+    if (params) {
+      for (const [k, v] of Object.entries(params)) {
+        if (v !== undefined) p[k] = String(v);
+      }
+    }
+    if (this.futuresTimeOffsetMs === null) {
+      try {
+        const res = await this.doFetch(`${this.futuresBaseURL}/fapi/v1/time`, {
+          headers: this.headers(fKey),
+        });
+        const t = await this.parse<{ serverTime: number }>(res);
+        this.futuresTimeOffsetMs = t.serverTime - Date.now();
+      } catch {
+        this.futuresTimeOffsetMs = 0;
+      }
+    }
+    if (!p.timestamp) p.timestamp = String(Date.now() + this.futuresTimeOffsetMs);
+    if (!p.recvWindow) p.recvWindow = "5000";
+
+    const query = new URLSearchParams(p).toString();
+    const signature = this.sign(query, fSecret);
+    const url = `${this.futuresBaseURL}${path}?${query}&signature=${signature}`;
+
+    const res = await this.doFetch(url, { method, headers: this.headers(fKey) });
+    return this.parse<T>(res);
+  }
+
   async account() {
     return this.signed<any>("GET", "/api/v3/account");
+  }
+
+  async futuresBalance() {
+    return this.signedFutures<any[]>("GET", "/fapi/v2/balance");
+  }
+
+  async futuresPositionRisk(symbol?: string) {
+    return this.signedFutures<any[]>("GET", "/fapi/v2/positionRisk", symbol ? { symbol } : undefined);
+  }
+
+  async futuresPrice(symbol: string) {
+    return this.futuresGet<{ symbol: string; price: string }>("/fapi/v1/ticker/price", { symbol });
+  }
+
+  async futuresExchangeInfo(symbol?: string) {
+    const info = await this.futuresGet<any>("/fapi/v1/exchangeInfo");
+    if (!symbol) return info;
+    const list: any[] = Array.isArray(info?.symbols) ? info.symbols : [];
+    return {
+      ...info,
+      symbols: list.filter((s) => s?.symbol === symbol),
+    };
+  }
+
+  async futuresSetLeverage(symbol: string, leverage: number) {
+    return this.signedFutures<any>("POST", "/fapi/v1/leverage", {
+      symbol,
+      leverage: Math.max(1, Math.floor(leverage)),
+    });
+  }
+
+  async futuresPlaceOrder(
+    symbol: string,
+    side: "BUY" | "SELL",
+    type: "MARKET" | "LIMIT" | "STOP_MARKET" | "TAKE_PROFIT_MARKET",
+    quantity: string,
+    opts?: {
+      price?: string;
+      stopPrice?: string;
+      reduceOnly?: boolean;
+      timeInForce?: string;
+      workingType?: "MARK_PRICE" | "CONTRACT_PRICE";
+    }
+  ) {
+    const params: Params = { symbol, side, type, quantity };
+    if (opts?.reduceOnly) params.reduceOnly = "true";
+    if (type === "LIMIT") {
+      params.price = opts?.price;
+      params.timeInForce = opts?.timeInForce ?? "GTC";
+    }
+    if (type === "STOP_MARKET" || type === "TAKE_PROFIT_MARKET") {
+      params.stopPrice = opts?.stopPrice;
+      params.workingType = opts?.workingType ?? "MARK_PRICE";
+    }
+    return this.signedFutures<any>("POST", "/fapi/v1/order", params);
   }
 
   /** Authoritative API-key permissions (withdrawals, trading, futures, IP restriction). */

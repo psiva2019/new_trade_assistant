@@ -9,12 +9,115 @@
   }
 
   .dark {
-    --background: 222.2 84% 4.9%;
-    --foreground: 210 40% 98%;
+    --background: 222 47% 7%;
+    --foreground: 210 40% 96%;
   }
 }
 
 body {
   background-color: hsl(var(--background));
   color: hsl(var(--foreground));
+}
+
+html.dark {
+  color-scheme: dark;
+}
+
+.dark body {
+  background-color: #070b14;
+  color: #e2e8f0;
+}
+
+.dark .bg-gradient-to-b {
+  background-image: linear-gradient(to bottom, #070b14, #0b1020, #111827);
+}
+
+.dark .bg-gradient-to-b.from-white\/50 {
+  background-image: linear-gradient(to bottom, rgb(255 255 255 / 0.06), transparent);
+}
+
+.dark .bg-white,
+.dark .bg-white\/70 {
+  background-color: rgb(15 23 42 / 0.88);
+}
+
+.dark .bg-white\/60 {
+  background-color: rgb(15 23 42 / 0.72);
+}
+
+.dark .bg-white\/50 {
+  background-color: rgb(15 23 42 / 0.58);
+}
+
+.dark .bg-gray-50,
+.dark .bg-gray-50\/50,
+.dark .bg-slate-50 {
+  background-color: rgb(30 41 59 / 0.72);
+}
+
+.dark .bg-gray-100 {
+  background-color: #1e293b;
+}
+
+.dark .bg-blue-50 {
+  background-color: rgb(30 64 175 / 0.22);
+}
+
+.dark .bg-emerald-50 {
+  background-color: rgb(6 78 59 / 0.3);
+}
+
+.dark .bg-rose-50 {
+  background-color: rgb(136 19 55 / 0.28);
+}
+
+.dark .text-gray-800,
+.dark .text-gray-700 {
+  color: #f1f5f9;
+}
+
+.dark .text-gray-600,
+.dark .text-gray-500 {
+  color: #cbd5e1;
+}
+
+.dark .text-gray-400 {
+  color: #94a3b8;
+}
+
+.dark .border-white\/70,
+.dark .border-white\/60,
+.dark .border-white\/50,
+.dark .border-gray-100,
+.dark .border-gray-100\/50,
+.dark .border-gray-200 {
+  border-color: rgb(148 163 184 / 0.2);
+}
+
+.dark .hover\:bg-gray-50:hover,
+.dark .hover\:bg-gray-50\/50:hover {
+  background-color: rgb(51 65 85 / 0.55);
+}
+
+.dark input,
+.dark select {
+  border-color: rgb(148 163 184 / 0.3);
+  background-color: rgb(15 23 42 / 0.85);
+  color: #f1f5f9;
+}
+
+.dark input::placeholder {
+  color: #94a3b8;
+}
+
+.theme-toggle {
+  border-color: rgb(255 255 255 / 0.65);
+  background: rgb(255 255 255 / 0.82);
+  color: #1e293b;
+}
+
+.dark .theme-toggle {
+  border-color: rgb(148 163 184 / 0.3);
+  background: rgb(15 23 42 / 0.92);
+  color: #f8fafc;
 }

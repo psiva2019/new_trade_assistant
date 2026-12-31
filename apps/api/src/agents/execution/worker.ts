@@ -5,18 +5,33 @@ import { getWorkerConnection } from "../../bull/queues";
 
 interface ExecutionJobData {
   userId: string;
+  runId?: string;
   symbol: string;
   side: "BUY" | "SELL";
   confidence: number;
   reasoning: string;
   traceId?: string;
+  binanceMode?: "SPOT" | "FUTURES" | "BOTH";
+}
+
+function decimalsFromStep(stepSize: string): number {
+  const frac = stepSize.split(".")[1] ?? "";
+  return Math.min(frac.replace(/0+$/, "").length, 8);
 }
 
 function roundDownToStep(value: number, stepSize: string): string {
   const step = Number(stepSize);
   if (!Number.isFinite(step) || step <= 0) return value.toFixed(8);
-  const decimals = Math.min((stepSize.split(".")[1] ?? "").replace(/0+$/, "").length, 8);
+  const decimals = decimalsFromStep(stepSize);
   const n = Math.floor(value / step + 1e-12) * step;
+  return n.toFixed(decimals);
+}
+
+function roundPriceToTick(value: number, tickSize: string): string {
+  const tick = Number(tickSize);
+  if (!Number.isFinite(tick) || tick <= 0) return value.toFixed(2);
+  const decimals = decimalsFromStep(tickSize);
+  const n = Math.round(value / tick) * tick;
   return n.toFixed(decimals);
 }
 
@@ -25,50 +40,39 @@ async function recordExecutionTrace(
   symbol: string,
   side: "BUY" | "SELL" | "HOLD",
   confidence: number,
-  reasoning: string
+  reasoning: string,
+  runId?: string
 ) {
   await query(
-    "INSERT INTO decision_traces (user_id, symbol, side, agent, confidence, reasoning) VALUES ($1, $2, $3, 'execution', $4, $5)",
-    [userId, symbol, side, confidence, reasoning]
+    "INSERT INTO decision_traces (user_id, run_id, symbol, side, agent, confidence, reasoning) VALUES ($1, $2, $3, $4, 'execution', $5, $6)",
+    [userId, runId ?? null, symbol, side, confidence, reasoning]
   );
 }
 
-async function runExecution(job: Job<ExecutionJobData>) {
-  const { userId, symbol, side, confidence, reasoning, traceId } = job.data;
-  const ctx = await loadAgentContext(userId);
+async function markTraceExecuted(userId: string, symbol: string, traceId?: string) {
+  if (traceId) {
+    await query("UPDATE decision_traces SET executed = true WHERE id = $1", [traceId]);
+  } else {
+    await query(
+      `UPDATE decision_traces SET executed = true
+       WHERE id = (SELECT id FROM decision_traces WHERE user_id = $1 AND symbol = $2 AND agent = 'super' ORDER BY created_at DESC LIMIT 1)`,
+      [userId, symbol]
+    );
+  }
+}
 
+async function runSpotExecution(
+  ctx: Awaited<ReturnType<typeof loadAgentContext>>,
+  jobData: ExecutionJobData,
+  existing: any | undefined,
+  action: "OPEN_LONG" | "CLOSE_LONG"
+) {
+  const { userId, runId, symbol, side, confidence, reasoning, traceId } = jobData;
   const skip = async (reason: string) => {
-    await recordExecutionTrace(userId, symbol, "HOLD", 0, `SKIPPED: ${reason}`);
-    return { executed: false, skipped: true, reason };
+    await recordExecutionTrace(userId, symbol, "HOLD", 0, `SKIPPED [SPOT]: ${reason}`, runId);
+    return { executed: false, skipped: true, market: "SPOT", reason };
   };
 
-  // Risk gate 1: kill-switch
-  if (ctx.paused) return skip("Kill-switch active (trading paused)");
-
-  // Risk gate 2: spot long-only closes; futures/margin not implemented yet
-  if (ctx.binanceMode !== "SPOT") {
-    return skip(`Mode ${ctx.binanceMode} not supported by execution agent yet (SPOT only)`);
-  }
-
-  // Risk gate 3: max open positions + one position per symbol
-  const openPositions = (await query(
-    "SELECT * FROM positions WHERE user_id = $1 AND status = 'open' ORDER BY opened_at ASC",
-    [userId]
-  )) as any[];
-
-  if (openPositions.length >= ctx.risk.maxOpenPositions) {
-    return skip(`Max open positions reached (${openPositions.length}/${ctx.risk.maxOpenPositions})`);
-  }
-
-  const existing = openPositions.find((p) => p.symbol === symbol);
-  if (side === "BUY" && existing) {
-    return skip(`Open position already exists for ${symbol}`);
-  }
-  if (side === "SELL" && !existing) {
-    return skip(`No open position to close for ${symbol}`);
-  }
-
-  // Account balances + price + symbol filters
   const account = await ctx.binance.account();
   const balances: any[] = account.balances || [];
   const asset = symbol.endsWith("USDT") ? symbol.slice(0, -4) : symbol;
@@ -81,7 +85,7 @@ async function runExecution(job: Job<ExecutionJobData>) {
 
   const info = (await ctx.binance.exchangeInfo(symbol)) as any;
   const symbolInfo = info?.symbols?.[0];
-  if (!symbolInfo) return skip(`Symbol ${symbol} not found in exchangeInfo`);
+  if (!symbolInfo) return skip(`Symbol ${symbol} not found in spot exchangeInfo`);
   if (symbolInfo.status && symbolInfo.status !== "TRADING") {
     return skip(`Symbol ${symbol} is not trading (status=${symbolInfo.status})`);
   }
@@ -93,14 +97,10 @@ async function runExecution(job: Job<ExecutionJobData>) {
   const minQty = Number(lot?.minQty ?? 0);
   const minNotional = Number(notional?.minNotional ?? 10);
 
-  let rawQty: number;
-  if (side === "BUY") {
-    const allocation = freeUsdt * (ctx.risk.maxAllocationPct / 100);
-    rawQty = allocation / price;
-  } else {
-    // Close: use the tracked position quantity, capped by available balance
-    rawQty = Math.min(Number(existing.quantity), freeBase);
-  }
+  const rawQty =
+    action === "OPEN_LONG"
+      ? (freeUsdt * (ctx.risk.maxAllocationPct / 100)) / price
+      : Math.min(Number(existing.quantity), freeBase);
 
   const quantity = roundDownToStep(rawQty, stepSize);
   const qtyNum = Number(quantity);
@@ -112,29 +112,28 @@ async function runExecution(job: Job<ExecutionJobData>) {
     return skip(`Order notional ${notionalValue.toFixed(2)} USDT below minimum ${minNotional} USDT`);
   }
 
-  // Place market order (single attempt, no retries)
   const order = (await ctx.binance.placeOrder(symbol, side, "MARKET", quantity)) as any;
   const filledQty = Number(order.executedQty ?? qtyNum);
   const quoteQty = Number(order.cummulativeQuoteQty ?? filledQty * price);
   const avgPrice = filledQty > 0 && quoteQty > 0 ? quoteQty / filledQty : price;
 
   const orderRows = (await query(
-    `INSERT INTO orders (user_id, exchange_order_id, symbol, side, type, price, quantity, status, filled_qty)
-     VALUES ($1, $2, $3, $4, 'MARKET', $5, $6, $7, $8) RETURNING id`,
+    `INSERT INTO orders (user_id, market, exchange_order_id, symbol, side, type, price, quantity, status, filled_qty)
+     VALUES ($1, 'SPOT', $2, $3, $4, 'MARKET', $5, $6, $7, $8) RETURNING id`,
     [userId, String(order.orderId ?? ""), symbol, side, avgPrice, quantity, order.status ?? "NEW", filledQty]
   )) as any[];
   const orderId = orderRows[0].id;
 
   let positionNote = "";
-  if (side === "BUY") {
+  if (action === "OPEN_LONG") {
     const slPrice = avgPrice * (1 - ctx.risk.slPct / 100);
     const tpPrice = avgPrice * (1 + ctx.risk.tpPct / 100);
     await query(
-      `INSERT INTO positions (user_id, symbol, side, entry_price, quantity, sl_price, tp_price, status)
-       VALUES ($1, $2, 'LONG', $3, $4, $5, $6, 'open')`,
+      `INSERT INTO positions (user_id, market, symbol, side, entry_price, quantity, leverage, sl_price, tp_price, status)
+       VALUES ($1, 'SPOT', $2, 'LONG', $3, $4, 1, $5, $6, 'open')`,
       [userId, symbol, avgPrice, filledQty, slPrice, tpPrice]
     );
-    positionNote = `opened LONG ${filledQty} @ ${avgPrice.toFixed(2)} (SL ${slPrice.toFixed(2)} / TP ${tpPrice.toFixed(2)})`;
+    positionNote = `opened SPOT LONG ${filledQty} @ ${avgPrice.toFixed(2)} (SL ${slPrice.toFixed(2)} / TP ${tpPrice.toFixed(2)}, DB-only)`;
   } else {
     const entry = Number(existing.entry_price);
     const closedQty = Math.min(Number(existing.quantity), filledQty);
@@ -143,29 +142,22 @@ async function runExecution(job: Job<ExecutionJobData>) {
       "UPDATE positions SET status = 'closed', pnl = $2, closed_at = NOW() WHERE id = $1",
       [existing.id, pnl]
     );
-    positionNote = `closed LONG ${closedQty} @ ${avgPrice.toFixed(2)} pnl=${pnl.toFixed(2)} USDT`;
+    positionNote = `closed SPOT LONG ${closedQty} @ ${avgPrice.toFixed(2)} pnl=${pnl.toFixed(2)} USDT`;
   }
 
-  if (traceId) {
-    await query("UPDATE decision_traces SET executed = true WHERE id = $1", [traceId]);
-  } else {
-    await query(
-      `UPDATE decision_traces SET executed = true
-       WHERE id = (SELECT id FROM decision_traces WHERE user_id = $1 AND symbol = $2 AND agent = 'super' ORDER BY created_at DESC LIMIT 1)`,
-      [userId, symbol]
-    );
-  }
-
+  await markTraceExecuted(userId, symbol, traceId);
   await recordExecutionTrace(
     userId,
     symbol,
     side,
     confidence,
-    `Order ${order.orderId} ${order.status ?? "NEW"}: ${positionNote}. Risk: alloc ${ctx.risk.maxAllocationPct}% SL ${ctx.risk.slPct}% TP ${ctx.risk.tpPct}%. ${reasoning}`
+    `[SPOT] Order ${order.orderId} ${order.status ?? "NEW"}: ${positionNote}. Risk: alloc ${ctx.risk.maxAllocationPct}% SL ${ctx.risk.slPct}% TP ${ctx.risk.tpPct}%. ${reasoning}`,
+    runId
   );
 
   return {
     executed: true,
+    market: "SPOT",
     orderId,
     exchangeOrderId: order.orderId,
     symbol,
@@ -175,6 +167,264 @@ async function runExecution(job: Job<ExecutionJobData>) {
     status: order.status,
     position: positionNote,
   };
+}
+
+async function runFuturesExecution(
+  ctx: Awaited<ReturnType<typeof loadAgentContext>>,
+  jobData: ExecutionJobData,
+  existing: any | undefined,
+  action: "OPEN_LONG" | "OPEN_SHORT" | "CLOSE_LONG" | "CLOSE_SHORT"
+) {
+  const { userId, runId, symbol, side, confidence, reasoning, traceId } = jobData;
+  const skip = async (reason: string) => {
+    await recordExecutionTrace(userId, symbol, "HOLD", 0, `SKIPPED [FUTURES]: ${reason}`, runId);
+    return { executed: false, skipped: true, market: "FUTURES", reason };
+  };
+
+  const isOpen = action === "OPEN_LONG" || action === "OPEN_SHORT";
+  const leverage = Math.max(1, Math.min(20, Math.floor(ctx.risk.maxLeverage || 1)));
+
+  const info = (await ctx.binance.futuresExchangeInfo(symbol)) as any;
+  const symbolInfo = info?.symbols?.[0];
+  if (!symbolInfo) return skip(`Symbol ${symbol} not found in futures exchangeInfo`);
+  if (symbolInfo.status && symbolInfo.status !== "TRADING") {
+    return skip(`Symbol ${symbol} is not trading on Futures (status=${symbolInfo.status})`);
+  }
+
+  const filters: any[] = symbolInfo.filters || [];
+  const lot = filters.find((f) => f.filterType === "LOT_SIZE" || f.filterType === "MARKET_LOT_SIZE");
+  const priceFilter = filters.find((f) => f.filterType === "PRICE_FILTER");
+  const minNotionalFilter = filters.find((f) => f.filterType === "MIN_NOTIONAL");
+  const stepSize = lot?.stepSize ?? "0.001";
+  const tickSize = priceFilter?.tickSize ?? "0.01";
+  const minQty = Number(lot?.minQty ?? 0);
+  const minNotional = Number(minNotionalFilter?.notional ?? minNotionalFilter?.minNotional ?? 5);
+
+  const priceRes = await ctx.binance.futuresPrice(symbol);
+  const price = Number(priceRes.price);
+  if (!Number.isFinite(price) || price <= 0) return skip("No valid futures price available");
+
+  let rawQty: number;
+  if (isOpen) {
+    const fBalances = await ctx.binance.futuresBalance();
+    const usdt = (Array.isArray(fBalances) ? fBalances : []).find((b) => b.asset === "USDT");
+    const available = Number(usdt?.availableBalance ?? 0);
+    if (!Number.isFinite(available) || available <= 0) {
+      return skip("No available USDT balance in Futures wallet");
+    }
+    try {
+      await ctx.binance.futuresSetLeverage(symbol, leverage);
+    } catch (err: any) {
+      // -4028: Leverage not modified; continue if already set, otherwise skip for safety
+      const msg = String(err?.message ?? "");
+      if (!/-4028|not modified/i.test(msg)) {
+        return skip(`Failed to set ${leverage}x leverage: ${msg.slice(0, 120)}`);
+      }
+    }
+    const marginUsdt = available * (ctx.risk.maxAllocationPct / 100);
+    const notional = marginUsdt * leverage;
+    rawQty = notional / price;
+  } else {
+    // Close tracked position quantity (capped to live exchange size if available)
+    rawQty = Number(existing.quantity);
+    try {
+      const risks = await ctx.binance.futuresPositionRisk(symbol);
+      const live = (Array.isArray(risks) ? risks : []).find((r) => r.symbol === symbol);
+      const liveAbs = Math.abs(Number(live?.positionAmt ?? 0));
+      if (Number.isFinite(liveAbs) && liveAbs > 0) {
+        rawQty = Math.min(rawQty, liveAbs);
+      } else if (live) {
+        // Position already closed on exchange; sync DB cleanly
+        await query(
+          "UPDATE positions SET status = 'closed', closed_at = NOW() WHERE id = $1",
+          [existing.id]
+        );
+        return skip(`Position ${symbol} was already flat on Futures — synced DB to closed`);
+      }
+    } catch {
+      // Fall back to tracked DB quantity if positionRisk fetch fails
+    }
+  }
+
+  const quantity = roundDownToStep(rawQty, stepSize);
+  const qtyNum = Number(quantity);
+  if (!Number.isFinite(qtyNum) || qtyNum <= 0 || qtyNum < minQty) {
+    return skip(`Quantity ${quantity} below futures minimum ${minQty}`);
+  }
+  const notionalValue = qtyNum * price;
+  if (isOpen && notionalValue < minNotional) {
+    return skip(`Order notional ${notionalValue.toFixed(2)} USDT below futures minimum ${minNotional} USDT`);
+  }
+
+  const order = (await ctx.binance.futuresPlaceOrder(symbol, side, "MARKET", quantity, {
+    reduceOnly: !isOpen,
+  })) as any;
+
+  const filledQty = Number(order.executedQty ?? 0) > 0 ? Number(order.executedQty) : qtyNum;
+  const avgPrice = Number(order.avgPrice ?? 0) > 0 ? Number(order.avgPrice) : price;
+
+  const orderRows = (await query(
+    `INSERT INTO orders (user_id, market, exchange_order_id, symbol, side, type, price, quantity, status, filled_qty)
+     VALUES ($1, 'FUTURES', $2, $3, $4, 'MARKET', $5, $6, $7, $8) RETURNING id`,
+    [userId, String(order.orderId ?? ""), symbol, side, avgPrice, quantity, order.status ?? "NEW", filledQty]
+  )) as any[];
+  const orderId = orderRows[0].id;
+
+  let positionNote = "";
+  let slTpNote = "";
+
+  if (isOpen) {
+    const posSide = action === "OPEN_LONG" ? "LONG" : "SHORT";
+    const exitSide: "BUY" | "SELL" = posSide === "LONG" ? "SELL" : "BUY";
+    const slPriceRaw =
+      posSide === "LONG"
+        ? avgPrice * (1 - ctx.risk.slPct / 100)
+        : avgPrice * (1 + ctx.risk.slPct / 100);
+    const tpPriceRaw =
+      posSide === "LONG"
+        ? avgPrice * (1 + ctx.risk.tpPct / 100)
+        : avgPrice * (1 - ctx.risk.tpPct / 100);
+    const slStr = roundPriceToTick(slPriceRaw, tickSize);
+    const tpStr = roundPriceToTick(tpPriceRaw, tickSize);
+    const slPrice = Number(slStr);
+    const tpPrice = Number(tpStr);
+
+    await query(
+      `INSERT INTO positions (user_id, market, symbol, side, entry_price, quantity, leverage, sl_price, tp_price, status)
+       VALUES ($1, 'FUTURES', $2, $3, $4, $5, $6, $7, $8, 'open')`,
+      [userId, symbol, posSide, avgPrice, filledQty, leverage, slPrice, tpPrice]
+    );
+
+    // Best-effort protective reduce-only SL & TP orders (never retry the entry order)
+    const slTpParts: string[] = [];
+    if (ctx.risk.slPct > 0) {
+      try {
+        await ctx.binance.futuresPlaceOrder(symbol, exitSide, "STOP_MARKET", quantity, {
+          stopPrice: slStr,
+          reduceOnly: true,
+          workingType: "MARK_PRICE",
+        });
+        slTpParts.push(`SL ${slStr} placed`);
+      } catch (err: any) {
+        slTpParts.push(`SL failed (${String(err?.message ?? "error").slice(0, 60)})`);
+      }
+    }
+    if (ctx.risk.tpPct > 0) {
+      try {
+        await ctx.binance.futuresPlaceOrder(symbol, exitSide, "TAKE_PROFIT_MARKET", quantity, {
+          stopPrice: tpStr,
+          reduceOnly: true,
+          workingType: "MARK_PRICE",
+        });
+        slTpParts.push(`TP ${tpStr} placed`);
+      } catch (err: any) {
+        slTpParts.push(`TP failed (${String(err?.message ?? "error").slice(0, 60)})`);
+      }
+    }
+    slTpNote = slTpParts.length > 0 ? ` [${slTpParts.join(", ")}]` : "";
+    positionNote = `opened FUTURES ${posSide} ${leverage}x ${filledQty} @ ${avgPrice.toFixed(2)} (SL ${slStr} / TP ${tpStr})${slTpNote}`;
+  } else {
+    const entry = Number(existing.entry_price);
+    const closedQty = Math.min(Number(existing.quantity), filledQty);
+    const pnl =
+      existing.side === "SHORT"
+        ? (entry - avgPrice) * closedQty
+        : (avgPrice - entry) * closedQty;
+    await query(
+      "UPDATE positions SET status = 'closed', pnl = $2, closed_at = NOW() WHERE id = $1",
+      [existing.id, pnl]
+    );
+    positionNote = `closed FUTURES ${existing.side} ${closedQty} @ ${avgPrice.toFixed(2)} pnl=${pnl.toFixed(2)} USDT`;
+  }
+
+  await markTraceExecuted(userId, symbol, traceId);
+  await recordExecutionTrace(
+    userId,
+    symbol,
+    side,
+    confidence,
+    `[FUTURES] Order ${order.orderId} ${order.status ?? "NEW"}: ${positionNote}. Risk: alloc ${ctx.risk.maxAllocationPct}% lev ${leverage}x SL ${ctx.risk.slPct}% TP ${ctx.risk.tpPct}%. ${reasoning}`,
+    runId
+  );
+
+  return {
+    executed: true,
+    market: "FUTURES",
+    orderId,
+    exchangeOrderId: order.orderId,
+    symbol,
+    side,
+    leverage,
+    avgPrice,
+    filledQty,
+    status: order.status,
+    position: positionNote,
+  };
+}
+
+async function runExecution(job: Job<ExecutionJobData>) {
+  const { userId, runId, symbol, side, binanceMode } = job.data;
+  const ctx = await loadAgentContext(userId);
+  const effectiveMode = binanceMode ?? ctx.binanceMode;
+
+  const skip = async (reason: string) => {
+    await recordExecutionTrace(userId, symbol, "HOLD", 0, `SKIPPED: ${reason}`, runId);
+    return { executed: false, skipped: true, reason };
+  };
+
+  // Risk gate 1: kill-switch
+  if (ctx.paused) return skip("Kill-switch active (trading paused)");
+
+  // Risk gate 2: load open positions across Spot + Futures combined
+  const openPositions = (await query(
+    "SELECT * FROM positions WHERE user_id = $1 AND status = 'open' ORDER BY opened_at ASC",
+    [userId]
+  )) as any[];
+
+  const existing = openPositions.find((p) => p.symbol === symbol);
+
+  // If a position is already open for this symbol, manage/close it on the SAME market it was opened on.
+  if (existing) {
+    const posMarket: "SPOT" | "FUTURES" = existing.market === "FUTURES" ? "FUTURES" : "SPOT";
+    if (existing.side === "LONG" && side === "SELL") {
+      return posMarket === "FUTURES"
+        ? runFuturesExecution(ctx, job.data, existing, "CLOSE_LONG")
+        : runSpotExecution(ctx, job.data, existing, "CLOSE_LONG");
+    }
+    if (existing.side === "SHORT" && side === "BUY" && posMarket === "FUTURES") {
+      return runFuturesExecution(ctx, job.data, existing, "CLOSE_SHORT");
+    }
+    return skip(`Open ${posMarket} ${existing.side} position already exists for ${symbol}`);
+  }
+
+  // Opening a new position: enforce maxOpenPositions across Spot + Futures combined.
+  if (openPositions.length >= ctx.risk.maxOpenPositions) {
+    return skip(`Max open positions reached (${openPositions.length}/${ctx.risk.maxOpenPositions})`);
+  }
+
+  // Deterministic routing by effectiveMode:
+  // - SPOT: BUY -> Spot LONG (SELL skips)
+  // - FUTURES: BUY -> Futures LONG, SELL -> Futures SHORT
+  // - BOTH: BUY -> Spot LONG (no liquidation risk), SELL -> Futures SHORT
+  if (effectiveMode === "SPOT") {
+    if (side === "BUY") return runSpotExecution(ctx, job.data, undefined, "OPEN_LONG");
+    return skip(`No open SPOT position to close for ${symbol}`);
+  }
+
+  if (effectiveMode === "FUTURES") {
+    return runFuturesExecution(
+      ctx,
+      job.data,
+      undefined,
+      side === "BUY" ? "OPEN_LONG" : "OPEN_SHORT"
+    );
+  }
+
+  // BOTH mode
+  if (side === "BUY") {
+    return runSpotExecution(ctx, job.data, undefined, "OPEN_LONG");
+  }
+  return runFuturesExecution(ctx, job.data, undefined, "OPEN_SHORT");
 }
 
 const worker = new Worker<ExecutionJobData, any>("execution-agent", runExecution, {

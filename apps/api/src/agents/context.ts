@@ -25,6 +25,8 @@ export interface AgentContext {
   testnet: boolean;
   binanceMode: "SPOT" | "FUTURES" | "BOTH";
   paused: boolean;
+  autoPickEnabled: boolean;
+  autoPickIntervalMins: number;
   binance: BinanceClient;
   ai: AiConfig;
   risk: RiskConfig;
@@ -56,17 +58,32 @@ export async function loadAgentContext(userId: string): Promise<AgentContext> {
   }
 
   const testnet = s.testnet !== false;
+  const futuresApiKey =
+    decryptOrUndefined(s.binance_futures_api_key_enc) ||
+    (testnet
+      ? env.BINANCE_TESTNET_FUTURES_API_KEY || env.BINANCE_FUTURES_API_KEY
+      : env.BINANCE_FUTURES_API_KEY);
+  const futuresApiSecret =
+    decryptOrUndefined(s.binance_futures_api_secret_enc) ||
+    (testnet
+      ? env.BINANCE_TESTNET_FUTURES_API_SECRET || env.BINANCE_FUTURES_API_SECRET
+      : env.BINANCE_FUTURES_API_SECRET);
   const aiApiKey = decryptOrUndefined(s.ai_api_key_enc) || env.AI_API_KEY;
+
+  const baseUrl = s.ai_base_url || env.AI_BASE_URL;
+  const isGoogle = Boolean(baseUrl && baseUrl.includes("generativelanguage.googleapis.com"));
 
   return {
     userId,
     testnet,
     binanceMode: (s.binance_mode as AgentContext["binanceMode"]) || "SPOT",
     paused: Boolean(s.paused),
-    binance: new BinanceClient(apiKey, apiSecret, testnet),
+    autoPickEnabled: Boolean(s.auto_pick_enabled),
+    autoPickIntervalMins: Math.max(1, Math.floor(num(s.auto_pick_interval_mins, 10))),
+    binance: new BinanceClient(apiKey, apiSecret, testnet, futuresApiKey, futuresApiSecret),
     ai: {
-      baseUrl: s.ai_base_url || env.AI_BASE_URL,
-      model: s.ai_model || env.AI_MODEL || "gpt-4o-mini",
+      baseUrl,
+      model: s.ai_model || env.AI_MODEL || (isGoogle ? "gemini-helium" : "gpt-4o-mini"),
       fallbackModel: s.ai_fallback_model || env.AI_FALLBACK_MODEL,
       apiKey: aiApiKey,
       temperature: num(s.ai_temperature, parseFloat(env.AI_TEMPERATURE)),

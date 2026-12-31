@@ -3,7 +3,7 @@ import { pgTable, uuid, text, boolean, integer, pgEnum, timestamp, numeric, json
 export const userRoleEnum = pgEnum("user_role", ["user", "admin"]);
 export const binanceModeEnum = pgEnum("binance_mode", ["SPOT", "FUTURES", "BOTH"]);
 export const decisionSideEnum = pgEnum("decision_side", ["BUY", "SELL", "LONG", "SHORT", "HOLD"]);
-export const agentEnum = pgEnum("agent", ["super", "ta", "sentiment", "execution", "reporter"]);
+export const agentEnum = pgEnum("agent", ["scanner", "super", "ta", "sentiment", "execution", "reporter"]);
 export const positionStatusEnum = pgEnum("position_status", ["open", "closed"]);
 export const orderStatusEnum = pgEnum("order_status", ["NEW", "PARTIALLY_FILLED", "FILLED", "CANCELED", "REJECTED"]);
 
@@ -21,10 +21,13 @@ export const userSettings = pgTable("user_settings", {
   userId: uuid("user_id").references(() => users.id).notNull().unique(),
   binanceApiKeyEnc: text("binance_api_key_enc").notNull(),
   binanceApiSecretEnc: text("binance_api_secret_enc").notNull(),
+  binanceFuturesApiKeyEnc: text("binance_futures_api_key_enc"),
+  binanceFuturesApiSecretEnc: text("binance_futures_api_secret_enc"),
   binanceMode: binanceModeEnum("binance_mode").notNull().default("SPOT"),
   testnet: boolean("testnet").notNull().default(true),
   aiBaseUrl: text("ai_base_url"),
   aiModel: text("ai_model"),
+  aiFallbackModel: text("ai_fallback_model"),
   aiApiKeyEnc: text("ai_api_key_enc"),
   aiTemperature: numeric("ai_temperature", { precision: 4, scale: 2 }).notNull().default("0.7"),
   riskMaxAllocationPct: numeric("risk_max_allocation_pct", { precision: 5, scale: 2 }).notNull().default("10"),
@@ -33,6 +36,9 @@ export const userSettings = pgTable("user_settings", {
   riskDailyDrawdownKillPct: numeric("risk_daily_drawdown_kill_pct", { precision: 5, scale: 2 }).notNull().default("5"),
   riskSlPct: numeric("risk_sl_pct", { precision: 5, scale: 2 }).notNull().default("2"),
   riskTpPct: numeric("risk_tp_pct", { precision: 5, scale: 2 }).notNull().default("4"),
+  autoPickEnabled: boolean("auto_pick_enabled").notNull().default(false),
+  autoPickIntervalMins: integer("auto_pick_interval_mins").notNull().default(10),
+  autoPickLastRunAt: timestamp("auto_pick_last_run_at"),
   paused: boolean("paused").notNull().default(false),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
@@ -41,11 +47,20 @@ export const userSettings = pgTable("user_settings", {
 export const decisionTraces = pgTable("decision_traces", {
   id: uuid("id").primaryKey().defaultRandom(),
   userId: uuid("user_id").references(() => users.id).notNull(),
+  runId: uuid("run_id"),
   symbol: text("symbol").notNull(),
   side: decisionSideEnum("side").notNull(),
   agent: agentEnum("agent").notNull(),
   confidence: numeric("confidence", { precision: 3, scale: 2 }).notNull(),
   reasoning: text("reasoning").notNull(),
+  model: text("model"),
+  prompt: text("prompt"),
+  inputTokens: integer("input_tokens"),
+  outputTokens: integer("output_tokens"),
+  thoughtTokens: integer("thought_tokens"),
+  totalTokens: integer("total_tokens"),
+  costUsd: numeric("cost_usd", { precision: 12, scale: 8 }),
+  latencyMs: integer("latency_ms"),
   executed: boolean("executed").notNull().default(false),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
@@ -54,6 +69,7 @@ export const positions = pgTable("positions", {
   id: uuid("id").primaryKey().defaultRandom(),
   userId: uuid("user_id").references(() => users.id).notNull(),
   symbol: text("symbol").notNull(),
+  market: text("market").notNull().default("SPOT"),
   side: pgEnum("side", ["LONG", "SHORT"])("side").notNull(),
   entryPrice: numeric("entry_price", { precision: 20, scale: 8 }).notNull(),
   quantity: numeric("quantity", { precision: 20, scale: 8 }).notNull(),
@@ -70,6 +86,7 @@ export const orders = pgTable("orders", {
   id: uuid("id").primaryKey().defaultRandom(),
   userId: uuid("user_id").references(() => users.id).notNull(),
   exchangeOrderId: text("exchange_order_id"),
+  market: text("market").notNull().default("SPOT"),
   symbol: text("symbol").notNull(),
   side: pgEnum("side", ["BUY", "SELL"])("side").notNull(),
   type: pgEnum("type", ["MARKET", "LIMIT"])("type").notNull(),

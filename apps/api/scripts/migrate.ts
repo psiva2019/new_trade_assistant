@@ -2,7 +2,8 @@ import { migrate } from "drizzle-orm/neon-http";
 import { Pool } from "pg";
 import * as schema from "../src/db/schema";
 
-const DATABASE_URL = "postgresql://trader:trader@127.0.0.1:5432/trader";
+const DATABASE_URL =
+  process.env.DATABASE_URL || "postgresql://trader:trader@127.0.0.1:5432/trader";
 
 const pool = new Pool({
   connectionString: DATABASE_URL,
@@ -29,10 +30,13 @@ async function main() {
         user_id UUID REFERENCES users(id) NOT NULL UNIQUE,
         binance_api_key_enc TEXT NOT NULL,
         binance_api_secret_enc TEXT NOT NULL,
+        binance_futures_api_key_enc TEXT,
+        binance_futures_api_secret_enc TEXT,
         binance_mode VARCHAR(10) NOT NULL DEFAULT 'SPOT',
         testnet BOOLEAN NOT NULL DEFAULT true,
         ai_base_url TEXT,
         ai_model TEXT,
+        ai_fallback_model TEXT,
         ai_api_key_enc TEXT,
         ai_temperature VARCHAR(10) NOT NULL DEFAULT '0.70',
         risk_max_allocation_pct VARCHAR(10) NOT NULL DEFAULT '10.00',
@@ -41,6 +45,9 @@ async function main() {
         risk_daily_drawdown_kill_pct VARCHAR(10) NOT NULL DEFAULT '5.00',
         risk_sl_pct VARCHAR(10) NOT NULL DEFAULT '2.00',
         risk_tp_pct VARCHAR(10) NOT NULL DEFAULT '4.00',
+        auto_pick_enabled BOOLEAN NOT NULL DEFAULT false,
+        auto_pick_interval_mins INTEGER NOT NULL DEFAULT 10,
+        auto_pick_last_run_at TIMESTAMP,
         paused BOOLEAN NOT NULL DEFAULT false,
         created_at TIMESTAMP DEFAULT NOW(),
         updated_at TIMESTAMP DEFAULT NOW()
@@ -48,23 +55,81 @@ async function main() {
     `);
 
     await client.query(`
+      ALTER TABLE user_settings
+      ADD COLUMN IF NOT EXISTS ai_fallback_model TEXT;
+    `);
+
+    await client.query(`
+      ALTER TABLE user_settings
+      ADD COLUMN IF NOT EXISTS binance_futures_api_key_enc TEXT;
+    `);
+
+    await client.query(`
+      ALTER TABLE user_settings
+      ADD COLUMN IF NOT EXISTS binance_futures_api_secret_enc TEXT;
+    `);
+
+    await client.query(`
+      ALTER TABLE user_settings
+      ADD COLUMN IF NOT EXISTS auto_pick_enabled BOOLEAN NOT NULL DEFAULT false;
+    `);
+
+    await client.query(`
+      ALTER TABLE user_settings
+      ADD COLUMN IF NOT EXISTS auto_pick_interval_mins INTEGER NOT NULL DEFAULT 10;
+    `);
+
+    await client.query(`
+      ALTER TABLE user_settings
+      ADD COLUMN IF NOT EXISTS auto_pick_last_run_at TIMESTAMP;
+    `);
+
+    await client.query(`
       CREATE TABLE IF NOT EXISTS decision_traces (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         user_id UUID REFERENCES users(id) NOT NULL,
+        run_id UUID,
         symbol TEXT NOT NULL,
         side VARCHAR(10) NOT NULL,
         agent VARCHAR(20) NOT NULL,
         confidence VARCHAR(10) NOT NULL,
         reasoning TEXT NOT NULL,
+        model TEXT,
+        prompt TEXT,
+        input_tokens INTEGER,
+        output_tokens INTEGER,
+        thought_tokens INTEGER,
+        total_tokens INTEGER,
+        cost_usd NUMERIC(12,8),
+        latency_ms INTEGER,
         executed BOOLEAN NOT NULL DEFAULT false,
         created_at TIMESTAMP DEFAULT NOW()
       );
     `);
 
     await client.query(`
+      ALTER TABLE decision_traces
+      ADD COLUMN IF NOT EXISTS run_id UUID;
+    `);
+
+    await client.query(`
+      ALTER TABLE decision_traces
+      ADD COLUMN IF NOT EXISTS model TEXT;
+    `);
+
+    await client.query(`ALTER TABLE decision_traces ADD COLUMN IF NOT EXISTS prompt TEXT;`);
+    await client.query(`ALTER TABLE decision_traces ADD COLUMN IF NOT EXISTS input_tokens INTEGER;`);
+    await client.query(`ALTER TABLE decision_traces ADD COLUMN IF NOT EXISTS output_tokens INTEGER;`);
+    await client.query(`ALTER TABLE decision_traces ADD COLUMN IF NOT EXISTS thought_tokens INTEGER;`);
+    await client.query(`ALTER TABLE decision_traces ADD COLUMN IF NOT EXISTS total_tokens INTEGER;`);
+    await client.query(`ALTER TABLE decision_traces ADD COLUMN IF NOT EXISTS cost_usd NUMERIC(12,8);`);
+    await client.query(`ALTER TABLE decision_traces ADD COLUMN IF NOT EXISTS latency_ms INTEGER;`);
+
+    await client.query(`
       CREATE TABLE IF NOT EXISTS positions (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         user_id UUID REFERENCES users(id) NOT NULL,
+        market VARCHAR(10) NOT NULL DEFAULT 'SPOT',
         symbol TEXT NOT NULL,
         side VARCHAR(10) NOT NULL,
         entry_price NUMERIC(20,8) NOT NULL,
@@ -80,9 +145,15 @@ async function main() {
     `);
 
     await client.query(`
+      ALTER TABLE positions
+      ADD COLUMN IF NOT EXISTS market VARCHAR(10) NOT NULL DEFAULT 'SPOT';
+    `);
+
+    await client.query(`
       CREATE TABLE IF NOT EXISTS orders (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         user_id UUID REFERENCES users(id) NOT NULL,
+        market VARCHAR(10) NOT NULL DEFAULT 'SPOT',
         exchange_order_id TEXT,
         symbol TEXT NOT NULL,
         side VARCHAR(10) NOT NULL,
@@ -93,6 +164,11 @@ async function main() {
         filled_qty NUMERIC(20,8) NOT NULL DEFAULT '0',
         created_at TIMESTAMP DEFAULT NOW()
       );
+    `);
+
+    await client.query(`
+      ALTER TABLE orders
+      ADD COLUMN IF NOT EXISTS market VARCHAR(10) NOT NULL DEFAULT 'SPOT';
     `);
 
     await client.query(`

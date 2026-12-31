@@ -26,8 +26,8 @@ export default function Home() {
       try {
         setLoading(true);
         const [c, n] = await Promise.all([
-          apiGet("/market/coins"),
-          apiGet("/market/news"),
+          apiGet("/api/market/coins"),
+          apiGet("/api/market/news"),
         ]);
         if (!cancelled) {
           setCoins(c.coins || []);

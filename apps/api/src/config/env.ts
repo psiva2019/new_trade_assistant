@@ -19,11 +19,16 @@ const envSchema = z.object({
   BINANCE_API_SECRET: z.string().optional(),
   BINANCE_TESTNET_API_KEY: z.string().optional(),
   BINANCE_TESTNET_API_SECRET: z.string().optional(),
+  BINANCE_FUTURES_API_KEY: z.string().optional(),
+  BINANCE_FUTURES_API_SECRET: z.string().optional(),
+  BINANCE_TESTNET_FUTURES_API_KEY: z.string().optional(),
+  BINANCE_TESTNET_FUTURES_API_SECRET: z.string().optional(),
   AI_BASE_URL: z.string().url().optional(),
   AI_MODEL: z.string().optional(),
   AI_FALLBACK_MODEL: z.string().optional(),
   AI_API_KEY: z.string().optional(),
   AI_TEMPERATURE: z.string().default("0.7"),
+  CORS_ORIGINS: z.string().optional(),
 });
 
 export const env = envSchema.parse(process.env);

@@ -9,6 +9,9 @@ interface TaJobData {
   userId: string;
   symbol: string;
   interval?: string;
+  runId?: string;
+  model?: string;
+  fallbackModel?: string;
 }
 
 interface TaResult extends AgentVote {
@@ -16,8 +19,13 @@ interface TaResult extends AgentVote {
 }
 
 async function runTa(job: Job<TaJobData>): Promise<TaResult> {
-  const { userId, symbol, interval = "1h" } = job.data;
+  const { userId, symbol, interval = "1h", runId, model, fallbackModel } = job.data;
   const ctx = await loadAgentContext(userId);
+  const ai = {
+    ...ctx.ai,
+    ...(model ? { model } : {}),
+    ...(fallbackModel ? { fallbackModel } : {}),
+  };
   let vote: AgentVote;
 
   try {
@@ -72,12 +80,12 @@ async function runTa(job: Job<TaJobData>): Promise<TaResult> {
         `Give a BUY/SELL/HOLD vote with confidence 0-1 and concise reasoning.`,
       ].join("\n");
 
-      vote = await aiVote(ctx.ai, prompt, {
+      vote = await aiVote(ai, prompt, {
         defaultReason: "TA agent",
         retry: {
           maxRetries: 3,
           baseDelayMs: 2000,
-          fallbackModel: ctx.ai.fallbackModel,
+          fallbackModel: ai.fallbackModel,
         },
       });
     }
@@ -86,8 +94,26 @@ async function runTa(job: Job<TaJobData>): Promise<TaResult> {
   }
 
   await query(
-    "INSERT INTO decision_traces (user_id, symbol, side, agent, confidence, reasoning) VALUES ($1, $2, $3, $4, $5, $6)",
-    [userId, symbol, vote.side, "ta", vote.confidence, vote.reasoning]
+    `INSERT INTO decision_traces
+      (user_id, run_id, symbol, side, agent, confidence, reasoning, model, prompt, input_tokens, output_tokens, thought_tokens, total_tokens, cost_usd, latency_ms)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+    [
+      userId,
+      runId ?? null,
+      symbol,
+      vote.side,
+      "ta",
+      vote.confidence,
+      vote.reasoning,
+      vote.model ?? null,
+      vote.prompt ?? null,
+      vote.inputTokens ?? null,
+      vote.outputTokens ?? null,
+      vote.thoughtTokens ?? null,
+      vote.totalTokens ?? null,
+      vote.costUsd ?? null,
+      vote.latencyMs ?? null,
+    ]
   );
 
   return { ...vote, agent: "ta" };

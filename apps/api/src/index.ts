@@ -20,8 +20,17 @@ app.get("/health", async () => {
 let stopWorkersFn: (() => Promise<void>) | null = null;
 
 const start = async () => {
+  const defaultOrigins = [
+    "http://localhost:3001",
+    "http://127.0.0.1:3001",
+    "https://h7nda-3001.aiccloud.online",
+  ];
+  const extraOrigins = (env.CORS_ORIGINS ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
   await app.register(fastifyCors, {
-    origin: ["http://localhost:3001", "http://127.0.0.1:3001"],
+    origin: Array.from(new Set([...defaultOrigins, ...extraOrigins])),
     methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allowedHeaders: ["Authorization", "Content-Type"],
   });

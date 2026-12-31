@@ -62,20 +62,76 @@ export function marketRoutes(app: FastifyInstance, prefix = "") {
     async (request, reply) => {
       const userId = (request.user as { sub: string }).sub;
       const rows = (await query(
-        `SELECT agent, side, confidence, executed, created_at
+        `SELECT agent, symbol, side, confidence, model, input_tokens, output_tokens,
+                thought_tokens, total_tokens, cost_usd, latency_ms, executed, created_at
          FROM decision_traces WHERE user_id = $1 ORDER BY created_at DESC LIMIT 200`,
         [userId]
       )) as any[];
 
-      const byAgent: Record<string, { total: number; executed: number; avgConf: number }> = {};
+      const byAgent: Record<
+        string,
+        {
+          total: number;
+          executed: number;
+          avgConf: number;
+          totalTokens: number;
+          totalInputTokens: number;
+          totalOutputTokens: number;
+          totalThoughtTokens: number;
+          totalCostUsd: number;
+          avgLatencyMs: number;
+          latencyCount: number;
+        }
+      > = {};
+
+      let grandTokens = 0;
+      let grandInputTokens = 0;
+      let grandOutputTokens = 0;
+      let grandThoughtTokens = 0;
+      let grandCostUsd = 0;
+
       for (const r of rows) {
-        if (!byAgent[r.agent]) byAgent[r.agent] = { total: 0, executed: 0, avgConf: 0 };
-        byAgent[r.agent].total += 1;
-        if (r.executed) byAgent[r.agent].executed += 1;
-        byAgent[r.agent].avgConf += Number(r.confidence);
+        if (!byAgent[r.agent]) {
+          byAgent[r.agent] = {
+            total: 0,
+            executed: 0,
+            avgConf: 0,
+            totalTokens: 0,
+            totalInputTokens: 0,
+            totalOutputTokens: 0,
+            totalThoughtTokens: 0,
+            totalCostUsd: 0,
+            avgLatencyMs: 0,
+            latencyCount: 0,
+          };
+        }
+        const a = byAgent[r.agent];
+        a.total += 1;
+        if (r.executed) a.executed += 1;
+        a.avgConf += Number(r.confidence);
+        const inTok = r.input_tokens !== null ? Number(r.input_tokens) : 0;
+        const outTok = r.output_tokens !== null ? Number(r.output_tokens) : 0;
+        const thinkTok = r.thought_tokens !== null ? Number(r.thought_tokens) : 0;
+        const totTok = r.total_tokens !== null ? Number(r.total_tokens) : 0;
+        const cost = r.cost_usd !== null ? Number(r.cost_usd) : 0;
+        a.totalInputTokens += inTok;
+        a.totalOutputTokens += outTok;
+        a.totalThoughtTokens += thinkTok;
+        a.totalTokens += totTok;
+        a.totalCostUsd += cost;
+        grandInputTokens += inTok;
+        grandOutputTokens += outTok;
+        grandThoughtTokens += thinkTok;
+        grandTokens += totTok;
+        grandCostUsd += cost;
+        if (r.latency_ms !== null) {
+          a.avgLatencyMs += Number(r.latency_ms);
+          a.latencyCount += 1;
+        }
       }
       for (const a of Object.values(byAgent)) {
         a.avgConf = a.total ? a.avgConf / a.total : 0;
+        a.avgLatencyMs = a.latencyCount ? Math.round(a.avgLatencyMs / a.latencyCount) : 0;
       }
 
       const timeline = rows.map((r) => ({
@@ -83,11 +139,26 @@ export function marketRoutes(app: FastifyInstance, prefix = "") {
         symbol: r.symbol,
         side: r.side,
         confidence: Number(r.confidence),
+        model: r.model ?? null,
+        totalTokens: r.total_tokens !== null ? Number(r.total_tokens) : null,
+        costUsd: r.cost_usd !== null ? Number(r.cost_usd) : null,
+        latencyMs: r.latency_ms !== null ? Number(r.latency_ms) : null,
         executed: r.executed,
         createdAt: r.created_at,
       }));
 
-      return reply.send({ ok: true, byAgent, timeline });
+      return reply.send({
+        ok: true,
+        totals: {
+          totalTokens: grandTokens,
+          totalInputTokens: grandInputTokens,
+          totalOutputTokens: grandOutputTokens,
+          totalThoughtTokens: grandThoughtTokens,
+          totalCostUsd: grandCostUsd,
+        },
+        byAgent,
+        timeline,
+      });
     }
   );
 }

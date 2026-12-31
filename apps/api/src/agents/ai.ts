@@ -3,11 +3,77 @@ import type { AiConfig } from "./context";
 
 export type TradeSide = "BUY" | "SELL" | "HOLD";
 
-export interface AgentVote {
+export interface AiTelemetry {
+  prompt?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  thoughtTokens?: number;
+  totalTokens?: number;
+  costUsd?: number;
+  latencyMs?: number;
+}
+
+export interface AgentVote extends AiTelemetry {
   side: TradeSide;
   confidence: number;
   reasoning: string;
+  model?: string;
   fallback?: boolean;
+}
+
+const MODEL_PRICING_PER_1M: Record<string, { input: number; output: number }> = {
+  "gemini-helium": { input: 1.5, output: 7.5 },
+  "gemini-3.5-flash-lite": { input: 0.3, output: 2.5 },
+  "gemini-3.8-flash": { input: 1.5, output: 7.5 },
+  "gemini-4-hydrogen": { input: 1.5, output: 7.5 },
+  "gemini-4-neon": { input: 3.0, output: 15.0 },
+  "gemini-4-carbon": { input: 4.0, output: 20.0 },
+  "gpt-4o-mini": { input: 0.15, output: 0.6 },
+};
+
+export function estimateCostUsd(
+  model: string | undefined,
+  inputTokens: number | undefined,
+  outputTokens: number | undefined,
+  thoughtTokens: number | undefined,
+  thoughtSeparateFromOutput: boolean
+): number | undefined {
+  if (!model) return undefined;
+  const key = model.toLowerCase().replace(/^models\//, "");
+  const rate = MODEL_PRICING_PER_1M[key];
+  if (!rate) return undefined;
+  const inTok = inputTokens ?? 0;
+  const outTok = (outputTokens ?? 0) + (thoughtSeparateFromOutput ? (thoughtTokens ?? 0) : 0);
+  const cost = (inTok / 1_000_000) * rate.input + (outTok / 1_000_000) * rate.output;
+  return Math.round(cost * 1e8) / 1e8;
+}
+
+function extractGoogleUsage(json: any, model: string): AiTelemetry {
+  const meta = json?.usageMetadata;
+  if (!meta) return {};
+  const inputTokens = Number.isFinite(Number(meta.promptTokenCount)) ? Number(meta.promptTokenCount) : undefined;
+  const outputTokens = Number.isFinite(Number(meta.candidatesTokenCount)) ? Number(meta.candidatesTokenCount) : undefined;
+  const thoughtTokens = Number.isFinite(Number(meta.thoughtsTokenCount)) ? Number(meta.thoughtsTokenCount) : undefined;
+  const totalTokens = Number.isFinite(Number(meta.totalTokenCount))
+    ? Number(meta.totalTokenCount)
+    : inputTokens !== undefined || outputTokens !== undefined || thoughtTokens !== undefined
+      ? (inputTokens ?? 0) + (outputTokens ?? 0) + (thoughtTokens ?? 0)
+      : undefined;
+  const costUsd = estimateCostUsd(model, inputTokens, outputTokens, thoughtTokens, true);
+  return { inputTokens, outputTokens, thoughtTokens, totalTokens, costUsd };
+}
+
+function extractOpenAiUsage(completion: any, model: string): AiTelemetry {
+  const u = completion?.usage;
+  if (!u) return {};
+  const inputTokens = Number.isFinite(Number(u.prompt_tokens)) ? Number(u.prompt_tokens) : undefined;
+  const outputTokens = Number.isFinite(Number(u.completion_tokens)) ? Number(u.completion_tokens) : undefined;
+  const thoughtTokens = Number.isFinite(Number(u.completion_tokens_details?.reasoning_tokens))
+    ? Number(u.completion_tokens_details.reasoning_tokens)
+    : undefined;
+  const totalTokens = Number.isFinite(Number(u.total_tokens)) ? Number(u.total_tokens) : undefined;
+  const costUsd = estimateCostUsd(model, inputTokens, outputTokens, thoughtTokens, false);
+  return { inputTokens, outputTokens, thoughtTokens, totalTokens, costUsd };
 }
 
 const VoteJsonSchema = z.object({
@@ -19,8 +85,15 @@ const VoteJsonSchema = z.object({
   reasoning: z.string(),
 });
 
-export function hold(reason: string): AgentVote {
-  return { side: "HOLD", confidence: 0, reasoning: reason, fallback: true };
+export function hold(reason: string, model?: string, telemetry?: AiTelemetry): AgentVote {
+  return {
+    side: "HOLD",
+    confidence: 0,
+    reasoning: reason,
+    ...(model ? { model } : {}),
+    ...(telemetry ?? {}),
+    fallback: true,
+  };
 }
 
 export function clampConfidence(n: number): number {
@@ -37,18 +110,23 @@ function isGoogleAi(baseUrl: string | undefined): boolean {
 
 async function googleAiVote(
   ai: AiConfig,
+  model: string,
   prompt: string,
-  timeoutMs: number
-): Promise<{ side: TradeSide; confidence: number; reasoning: string }> {
+  timeoutMs: number,
+  tag: string
+): Promise<AgentVote> {
   const baseUrl = ai.baseUrl;
   if (!baseUrl) {
-    return hold("No AI base URL configured — defaulting HOLD");
+    return hold(`No AI base URL configured — defaulting HOLD${tag}`);
   }
-  const model = ai.model ?? "gemini-1.5-flash";
-  const url = `${baseUrl.replace(/\/$/, "")}/v1beta/models/${model}:generateContent?key=${ai.apiKey}`;
+  const cleanBase = baseUrl.replace(/\/+$/, "").replace(/\/v1beta$/, "");
+  const targetModel = model || "gemini-helium";
+  const url = `${cleanBase}/v1beta/models/${targetModel}:generateContent?key=${ai.apiKey}`;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const startedAt = Date.now();
+  const fullPrompt = `${SYSTEM_PROMPT}\n\nUser: ${prompt}`;
 
   try {
     const res = await fetch(url, {
@@ -58,7 +136,7 @@ async function googleAiVote(
         contents: [
           {
             parts: [
-              { text: `${SYSTEM_PROMPT}\n\nUser: ${prompt}` },
+              { text: fullPrompt },
             ],
           },
         ],
@@ -79,8 +157,6 @@ async function googleAiVote(
       signal: controller.signal,
     });
 
-    clearTimeout(timer);
-
     if (!res.ok) {
       const text = await res.text().catch(() => "");
       const err = new Error(`Google AI API error (${res.status}): ${text.slice(0, 160)}`);
@@ -89,30 +165,35 @@ async function googleAiVote(
     }
 
     const json = (await res.json()) as any;
-    const text = json?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
+    const latencyMs = Date.now() - startedAt;
+    const usage = extractGoogleUsage(json, targetModel);
+    const telemetry: AiTelemetry = { ...usage, prompt: fullPrompt, latencyMs };
+    const parts: any[] = json?.candidates?.[0]?.content?.parts ?? [];
+    const text = parts
+      .filter((p) => !p?.thought && typeof p?.text === "string")
+      .map((p) => p.text)
+      .join("");
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);
     } catch {
-      return hold(`AI returned invalid JSON — defaulting HOLD`);
+      return hold(`AI returned invalid JSON — defaulting HOLD${tag}`, targetModel, telemetry);
     }
 
     const safe = VoteJsonSchema.safeParse(parsed);
     if (!safe.success) {
-      return hold(`AI returned invalid decision format — defaulting HOLD`);
+      return hold(`AI returned invalid decision format — defaulting HOLD${tag}`, targetModel, telemetry);
     }
 
     return {
       side: safe.data.side,
       confidence: clampConfidence(safe.data.confidence),
       reasoning: safe.data.reasoning.trim() || "No reasoning provided",
+      model: targetModel,
+      ...telemetry,
     };
-  } catch (err: any) {
+  } finally {
     clearTimeout(timer);
-    const raw = String(err?.message ?? "unknown error");
-    const isTimeout = err?.name === "AbortError" || /timed? ?out|aborted/i.test(raw);
-    const reason = isTimeout ? "AI request timed out" : `AI error: ${raw.slice(0, 160)}`;
-    return hold(`${reason} — defaulting HOLD`);
   }
 }
 
@@ -126,10 +207,12 @@ function isProviderOverloaded(err: any): boolean {
   const raw = String(err?.message ?? "").toLowerCase();
   return (
     err?.status === 429 ||
-    /429/.test(raw) ||
+    err?.status === 503 ||
+    /\b429\b|\b503\b/.test(raw) ||
     /provider.?overloaded/.test(raw) ||
     /capacity.?exhausted/.test(raw) ||
-    /rate.?limit/.test(raw)
+    /rate.?limit/.test(raw) ||
+    /unavailable/.test(raw)
   );
 }
 
@@ -159,28 +242,85 @@ export async function aiVote(
   const baseDelayMs = opts.retry?.baseDelayMs ?? 2000;
   const fallbackModel = opts.retry?.fallbackModel;
 
-  const modelsToTry: string[] = [ai.model];
-  if (fallbackModel && fallbackModel !== ai.model) {
-    modelsToTry.push(fallbackModel);
+  const primaryModel = ai.model?.trim() || (isGoogleAi(ai.baseUrl) ? "gemini-helium" : "gpt-4o-mini");
+  const modelsToTry: string[] = [primaryModel];
+  if (fallbackModel?.trim() && fallbackModel.trim() !== primaryModel) {
+    modelsToTry.push(fallbackModel.trim());
   }
 
   let lastError: any = null;
+  let lastModel: string | undefined;
 
   for (const model of modelsToTry) {
+    lastModel = model;
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
-      const isLastModel = model === modelsToTry[modelsToTry.length - 1];
       const isLastAttempt = attempt === maxRetries;
 
       if (isGoogleAi(ai.baseUrl)) {
         try {
-          const vote = await googleAiVote(ai, prompt, timeoutMs);
-          return { ...vote, ...(opts.defaultReason ? { fallback: true } : {}) };
+          return await googleAiVote(ai, model, prompt, timeoutMs, tag);
         } catch (err: any) {
           lastError = err;
-          const raw = String(err?.message ?? "").toLowerCase();
-          const isOverloaded = err?.status === 429 || /provider.?overloaded|capacity.?exhausted|rate.?limit/.test(raw);
+          if (!isProviderOverloaded(err) || isLastAttempt) {
+            break;
+          }
 
-          if (!isOverloaded || isLastAttempt) {
+          const delay = baseDelayMs * Math.pow(2, attempt);
+          console.warn(`[aiVote] ${model} overloaded (attempt ${attempt + 1}/${maxRetries + 1}), retrying in ${delay}ms`);
+          await sleep(delay);
+          continue;
+        }
+      } else {
+        const OpenAI = (await import("openai")).default;
+        const client = new OpenAI({
+          baseURL: ai.baseUrl,
+          apiKey: ai.apiKey,
+          timeout: timeoutMs,
+          maxRetries: 0,
+        });
+
+        try {
+          const startedAt = Date.now();
+          const fullPrompt = `${SYSTEM_PROMPT}\n\nUser: ${prompt}`;
+          const completion = await client.chat.completions.create({
+            model,
+            temperature: ai.temperature,
+            response_format: { type: "json_object" },
+            messages: [
+              {
+                role: "system",
+                content: SYSTEM_PROMPT,
+              },
+              { role: "user", content: prompt },
+            ],
+          });
+
+          const latencyMs = Date.now() - startedAt;
+          const usage = extractOpenAiUsage(completion, model);
+          const telemetry: AiTelemetry = { ...usage, prompt: fullPrompt, latencyMs };
+          const content = completion.choices[0]?.message?.content ?? "";
+          let json: unknown;
+          try {
+            json = JSON.parse(content);
+          } catch {
+            return hold(`AI returned invalid JSON — defaulting HOLD${tag}`, model, telemetry);
+          }
+
+          const parsed = VoteJsonSchema.safeParse(json);
+          if (!parsed.success) {
+            return hold(`AI returned invalid decision format — defaulting HOLD${tag}`, model, telemetry);
+          }
+
+          return {
+            side: parsed.data.side,
+            confidence: clampConfidence(parsed.data.confidence),
+            reasoning: parsed.data.reasoning.trim() || "No reasoning provided",
+            model,
+            ...telemetry,
+          };
+        } catch (err: any) {
+          lastError = err;
+          if (!isProviderOverloaded(err) || isLastAttempt) {
             break;
           }
 
@@ -190,65 +330,212 @@ export async function aiVote(
           continue;
         }
       }
+    }
+  }
 
-      const OpenAI = (await import("openai")).default;
-      const client = new OpenAI({
-        baseURL: ai.baseUrl,
-        apiKey: ai.apiKey,
-        timeout: timeoutMs,
-        maxRetries: 0,
-      });
+  const raw = String(lastError?.message ?? "unknown error");
+  const isTimeout =
+    lastError?.name === "APIConnectionTimeoutError" ||
+    lastError?.name === "AbortError" ||
+    /timed? ?out|aborted/i.test(raw);
+  const reason = isTimeout ? "AI request timed out" : `AI error: ${raw.slice(0, 160)}`;
+  return hold(`${reason} — defaulting HOLD${tag}`, lastModel, { prompt: `${SYSTEM_PROMPT}\n\nUser: ${prompt}` });
+}
 
-      try {
-        const completion = await client.chat.completions.create({
-          model,
-          temperature: ai.temperature,
-          response_format: { type: "json_object" },
-          messages: [
-            {
-              role: "system",
-              content: SYSTEM_PROMPT,
-            },
-            { role: "user", content: prompt },
-          ],
-        });
+export interface CoinPick extends AiTelemetry {
+  symbol: string;
+  confidence: number;
+  reasoning: string;
+  model?: string;
+  fallback?: boolean;
+}
 
-        const content = completion.choices[0]?.message?.content ?? "";
-        let json: unknown;
+const CoinPickSchema = z.object({
+  symbol: z.preprocess(
+    (v) => (typeof v === "string" ? v.trim().toUpperCase() : v),
+    z.string().min(4).max(20)
+  ),
+  confidence: z.coerce.number(),
+  reasoning: z.string(),
+});
+
+const SCANNER_SYSTEM_PROMPT =
+  'You are a crypto market coin selector. Pick the single best USDT trading pair from the provided candidates for short-term analysis based on liquidity, momentum, and volatility. Reply ONLY with JSON: {"symbol":"BTCUSDT","confidence":0..1,"reasoning":"short explanation"}.';
+
+/**
+ * Ask the configured LLM to choose the best candidate USDT pair.
+ * Reuses the same Google AI / OpenAI routing, retry/backoff, and fallback model logic as aiVote.
+ */
+export async function aiPickCoin(
+  ai: AiConfig,
+  candidates: string[],
+  prompt: string,
+  opts: { timeoutMs?: number; retry?: RetryOpts } = {}
+): Promise<CoinPick> {
+  const defaultSymbol = candidates[0] ?? "BTCUSDT";
+  const fallbackPick = (reason: string, model?: string, telemetry?: AiTelemetry): CoinPick => ({
+    symbol: defaultSymbol,
+    confidence: 0,
+    reasoning: reason,
+    ...(model ? { model } : {}),
+    ...(telemetry ?? {}),
+    fallback: true,
+  });
+
+  if (candidates.length === 0) {
+    return fallbackPick("No candidate coins available — defaulting to BTCUSDT");
+  }
+  if (!ai.apiKey) {
+    return fallbackPick(`No AI API key configured — defaulting to ${defaultSymbol}`);
+  }
+
+  const allowed = new Set(candidates.map((c) => c.toUpperCase()));
+  const timeoutMs = opts.timeoutMs ?? 20000;
+  const maxRetries = opts.retry?.maxRetries ?? 3;
+  const baseDelayMs = opts.retry?.baseDelayMs ?? 2000;
+  const fallbackModel = opts.retry?.fallbackModel;
+
+  const primaryModel = ai.model?.trim() || (isGoogleAi(ai.baseUrl) ? "gemini-helium" : "gpt-4o-mini");
+  const modelsToTry: string[] = [primaryModel];
+  if (fallbackModel?.trim() && fallbackModel.trim() !== primaryModel) {
+    modelsToTry.push(fallbackModel.trim());
+  }
+
+  let lastError: any = null;
+  let lastModel: string | undefined;
+
+  for (const model of modelsToTry) {
+    lastModel = model;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      const isLastAttempt = attempt === maxRetries;
+
+      if (isGoogleAi(ai.baseUrl)) {
+        const cleanBase = (ai.baseUrl ?? "").replace(/\/+$/, "").replace(/\/v1beta$/, "");
+        const url = `${cleanBase}/v1beta/models/${model}:generateContent?key=${ai.apiKey}`;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        const startedAt = Date.now();
+        const fullPrompt = `${SCANNER_SYSTEM_PROMPT}\n\nUser: ${prompt}`;
         try {
-          json = JSON.parse(content);
-        } catch {
-          return hold(`AI returned invalid JSON — defaulting HOLD${tag}`);
+          const res = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: fullPrompt }] }],
+              generationConfig: {
+                temperature: ai.temperature,
+                responseMimeType: "application/json",
+                responseSchema: {
+                  type: "OBJECT",
+                  properties: {
+                    symbol: { type: "STRING", enum: candidates },
+                    confidence: { type: "NUMBER" },
+                    reasoning: { type: "STRING" },
+                  },
+                  required: ["symbol", "confidence", "reasoning"],
+                },
+              },
+            }),
+            signal: controller.signal,
+          });
+          if (!res.ok) {
+            const text = await res.text().catch(() => "");
+            const err = new Error(`Google AI API error (${res.status}): ${text.slice(0, 160)}`);
+            (err as any).status = res.status;
+            throw err;
+          }
+          const json = (await res.json()) as any;
+          const latencyMs = Date.now() - startedAt;
+          const usage = extractGoogleUsage(json, model);
+          const telemetry: AiTelemetry = { ...usage, prompt: fullPrompt, latencyMs };
+          const parts: any[] = json?.candidates?.[0]?.content?.parts ?? [];
+          const text = parts
+            .filter((p) => !p?.thought && typeof p?.text === "string")
+            .map((p) => p.text)
+            .join("");
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(text);
+          } catch {
+            return fallbackPick(`AI returned invalid JSON — picked top candidate ${defaultSymbol}`, model, telemetry);
+          }
+          const safe = CoinPickSchema.safeParse(parsed);
+          if (!safe.success || !allowed.has(safe.data.symbol)) {
+            return fallbackPick(`AI returned invalid symbol — picked top candidate ${defaultSymbol}`, model, telemetry);
+          }
+          return {
+            symbol: safe.data.symbol,
+            confidence: clampConfidence(safe.data.confidence),
+            reasoning: safe.data.reasoning.trim() || `Selected ${safe.data.symbol}`,
+            model,
+            ...telemetry,
+          };
+        } catch (err: any) {
+          lastError = err;
+          if (!isProviderOverloaded(err) || isLastAttempt) break;
+          const delay = baseDelayMs * Math.pow(2, attempt);
+          console.warn(`[aiPickCoin] ${model} overloaded (attempt ${attempt + 1}/${maxRetries + 1}), retrying in ${delay}ms`);
+          await sleep(delay);
+        } finally {
+          clearTimeout(timer);
         }
-
-        const parsed = VoteJsonSchema.safeParse(json);
-        if (!parsed.success) {
-          return hold(`AI returned invalid decision format — defaulting HOLD${tag}`);
+      } else {
+        const OpenAI = (await import("openai")).default;
+        const client = new OpenAI({
+          baseURL: ai.baseUrl,
+          apiKey: ai.apiKey,
+          timeout: timeoutMs,
+          maxRetries: 0,
+        });
+        try {
+          const startedAt = Date.now();
+          const fullPrompt = `${SCANNER_SYSTEM_PROMPT}\n\nUser: ${prompt}`;
+          const completion = await client.chat.completions.create({
+            model,
+            temperature: ai.temperature,
+            response_format: { type: "json_object" },
+            messages: [
+              { role: "system", content: SCANNER_SYSTEM_PROMPT },
+              { role: "user", content: prompt },
+            ],
+          });
+          const latencyMs = Date.now() - startedAt;
+          const usage = extractOpenAiUsage(completion, model);
+          const telemetry: AiTelemetry = { ...usage, prompt: fullPrompt, latencyMs };
+          const content = completion.choices[0]?.message?.content ?? "";
+          let json: unknown;
+          try {
+            json = JSON.parse(content);
+          } catch {
+            return fallbackPick(`AI returned invalid JSON — picked top candidate ${defaultSymbol}`, model, telemetry);
+          }
+          const safe = CoinPickSchema.safeParse(json);
+          if (!safe.success || !allowed.has(safe.data.symbol)) {
+            return fallbackPick(`AI returned invalid symbol — picked top candidate ${defaultSymbol}`, model, telemetry);
+          }
+          return {
+            symbol: safe.data.symbol,
+            confidence: clampConfidence(safe.data.confidence),
+            reasoning: safe.data.reasoning.trim() || `Selected ${safe.data.symbol}`,
+            model,
+            ...telemetry,
+          };
+        } catch (err: any) {
+          lastError = err;
+          if (!isProviderOverloaded(err) || isLastAttempt) break;
+          const delay = baseDelayMs * Math.pow(2, attempt);
+          console.warn(`[aiPickCoin] ${model} overloaded (attempt ${attempt + 1}/${maxRetries + 1}), retrying in ${delay}ms`);
+          await sleep(delay);
         }
-
-        return {
-          side: parsed.data.side,
-          confidence: clampConfidence(parsed.data.confidence),
-          reasoning: parsed.data.reasoning.trim() || "No reasoning provided",
-        };
-      } catch (err: any) {
-        lastError = err;
-        const isOverloaded = isProviderOverloaded(err);
-
-        if (!isOverloaded || isLastAttempt) {
-          break;
-        }
-
-        const delay = baseDelayMs * Math.pow(2, attempt);
-        console.warn(`[aiVote] ${model} overloaded (attempt ${attempt + 1}/${maxRetries + 1}), retrying in ${delay}ms`);
-        await sleep(delay);
-        continue;
       }
     }
   }
 
   const raw = String(lastError?.message ?? "unknown error");
-  const isTimeout = lastError?.name === "APIConnectionTimeoutError" || /timed? ?out|aborted/i.test(raw);
+  const isTimeout =
+    lastError?.name === "APIConnectionTimeoutError" ||
+    lastError?.name === "AbortError" ||
+    /timed? ?out|aborted/i.test(raw);
   const reason = isTimeout ? "AI request timed out" : `AI error: ${raw.slice(0, 160)}`;
-  return hold(`${reason} — defaulting HOLD${tag}`);
+  return fallbackPick(`${reason} — picked top candidate ${defaultSymbol}`, lastModel, { prompt: `${SCANNER_SYSTEM_PROMPT}\n\nUser: ${prompt}` });
 }

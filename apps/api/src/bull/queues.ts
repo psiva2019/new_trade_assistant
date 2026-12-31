@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Queue, FlowProducer } from "bullmq";
 import { Redis } from "ioredis";
 import { env } from "../config/env";
@@ -11,6 +12,7 @@ let taQueue: Queue | null = null;
 let sentimentQueue: Queue | null = null;
 let executionQueue: Queue | null = null;
 let reporterQueue: Queue | null = null;
+let scannerQueue: Queue | null = null;
 
 function getHealthConnection() {
   if (!healthConn) {
@@ -46,6 +48,7 @@ export function getQueues() {
     sentimentQueue = new Queue("sentiment-agent", { connection });
     executionQueue = new Queue("execution-agent", { connection });
     reporterQueue = new Queue("reporter-agent", { connection });
+    scannerQueue = new Queue("scanner-agent", { connection });
   }
   return {
     superQueue: superQueue!,
@@ -53,6 +56,7 @@ export function getQueues() {
     sentimentQueue: sentimentQueue!,
     executionQueue: executionQueue!,
     reporterQueue: reporterQueue!,
+    scannerQueue: scannerQueue!,
   };
 }
 
@@ -68,30 +72,88 @@ const DEFAULT_JOB_OPTS = {
  *
  * Sentiment is delayed by 3s to stagger LLM calls and reduce 429 provider overload.
  */
-export async function enqueueAnalysis(userId: string, symbol: string, interval = "1h") {
+export interface AnalysisAiOverride {
+  model?: string;
+  fallbackModel?: string;
+  binanceMode?: "SPOT" | "FUTURES" | "BOTH";
+}
+
+export async function enqueueAnalysis(
+  userId: string,
+  symbol: string,
+  interval = "1h",
+  aiOverride?: AnalysisAiOverride,
+  existingRunId?: string
+) {
   if (!flowProducer) {
     flowProducer = new FlowProducer({ connection: getWorkerConnection() });
   }
-  return flowProducer.add({
+  const runId = existingRunId ?? randomUUID();
+  const model = aiOverride?.model?.trim() || undefined;
+  const fallbackModel = aiOverride?.fallbackModel?.trim() || undefined;
+  const binanceMode = aiOverride?.binanceMode;
+  const sharedData = {
+    userId,
+    symbol,
+    interval,
+    runId,
+    ...(model ? { model } : {}),
+    ...(fallbackModel ? { fallbackModel } : {}),
+    ...(binanceMode ? { binanceMode } : {}),
+  };
+  const flow = await flowProducer.add({
     name: "analyze",
     queueName: "super-agent",
-    data: { userId, symbol, interval },
+    data: sharedData,
     opts: DEFAULT_JOB_OPTS,
     children: [
       {
         name: "ta",
         queueName: "ta-agent",
-        data: { userId, symbol, interval },
+        data: sharedData,
         opts: DEFAULT_JOB_OPTS,
       },
       {
         name: "sentiment",
         queueName: "sentiment-agent",
-        data: { userId, symbol, interval },
+        data: sharedData,
         opts: { ...DEFAULT_JOB_OPTS, delay: 3000 },
       },
     ],
   });
+  return { ...flow, runId };
+}
+
+/**
+ * Enqueue an automatic analysis flow:
+ *   scanner-agent (Market Coin Analyser) selects the best USDT pair,
+ *   then enqueues ta -> sentiment -> super -> (execution) with the same runId.
+ */
+export async function enqueueAutoAnalysis(
+  userId: string,
+  interval = "1h",
+  aiOverride?: AnalysisAiOverride,
+  source: "manual" | "scheduler" = "manual"
+) {
+  const { scannerQueue: queue } = getQueues();
+  const runId = randomUUID();
+  const model = aiOverride?.model?.trim() || undefined;
+  const fallbackModel = aiOverride?.fallbackModel?.trim() || undefined;
+  const binanceMode = aiOverride?.binanceMode;
+  const job = await queue.add(
+    "scan",
+    {
+      userId,
+      interval,
+      runId,
+      source,
+      ...(model ? { model } : {}),
+      ...(fallbackModel ? { fallbackModel } : {}),
+      ...(binanceMode ? { binanceMode } : {}),
+    },
+    DEFAULT_JOB_OPTS
+  );
+  return { job, runId };
 }
 
 export async function closeBullMQ() {
@@ -101,14 +163,14 @@ export async function closeBullMQ() {
     // ignore
   }
   flowProducer = null;
-  for (const q of [superQueue, taQueue, sentimentQueue, executionQueue, reporterQueue]) {
+  for (const q of [superQueue, taQueue, sentimentQueue, executionQueue, reporterQueue, scannerQueue]) {
     try {
       await q?.close();
     } catch {
       // ignore
     }
   }
-  superQueue = taQueue = sentimentQueue = executionQueue = reporterQueue = null;
+  superQueue = taQueue = sentimentQueue = executionQueue = reporterQueue = scannerQueue = null;
   try {
     if (healthConn) {
       await healthConn.quit();

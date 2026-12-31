@@ -1,10 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { ArrowRight, Mail } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Mail } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { GlossyCard } from "@/components/GlossyCard";
-import { GlossyButton } from "@/components/GlossyButton";
 
 const GOOGLE_CLIENT_ID =
   process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ||
@@ -24,6 +23,8 @@ export default function Login() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [gisReady, setGisReady] = useState(false);
+  const initialized = useRef(false);
+  const googleButtonRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     // Load Google Identity Services script
@@ -38,29 +39,23 @@ export default function Login() {
     };
   }, []);
 
-  const handleGoogleSignIn = () => {
-    if (!window.google || !gisReady) {
-      setError("Google sign-in is still loading. Please try again.");
+  useEffect(() => {
+    if (!gisReady || !window.google || !googleButtonRef.current || initialized.current) {
       return;
     }
-    setLoading(true);
-    setError(null);
 
-    window.google.accounts.id.authorize({
+    window.google.accounts.id.initialize({
       client_id: GOOGLE_CLIENT_ID,
       callback: (response: any) => {
-        if (response.error) {
-          setError(response.error || "Google sign-in failed");
-          setLoading(false);
-          return;
-        }
         const credential = response.credential;
         if (!credential) {
-          setError("No ID token from Google.");
+          setError("Google sign-in did not return an ID token.");
           setLoading(false);
           return;
         }
-        // Exchange Google ID token for our JWT
+
+        setLoading(true);
+        setError(null);
         fetch(`${API_URL}/api/auth/google`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -86,10 +81,17 @@ export default function Login() {
             setLoading(false);
           });
       },
-      prompt: "select_account",
-      scope: "openid email profile",
     });
-  };
+
+    window.google.accounts.id.renderButton(googleButtonRef.current, {
+      theme: "filled_blue",
+      size: "large",
+      shape: "pill",
+      text: "signin_with",
+      width: Math.min(340, googleButtonRef.current.clientWidth || 340),
+    });
+    initialized.current = true;
+  }, [gisReady, signIn]);
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-slate-50 via-indigo-50 to-blue-50 flex items-center justify-center px-4">
@@ -108,14 +110,17 @@ export default function Login() {
           </div>
         )}
 
-        <GlossyButton
-          onClick={handleGoogleSignIn}
-          disabled={loading || !gisReady}
-          className="w-full mb-6"
-        >
-          {loading ? "Signing in..." : gisReady ? "Sign in with Google" : "Loading Google..."}
-          <ArrowRight className="ml-2 w-4 h-4" />
-        </GlossyButton>
+        <div className="min-h-10 flex justify-center mb-6">
+          {gisReady ? (
+            <div
+              ref={googleButtonRef}
+              className={loading ? "pointer-events-none opacity-50" : ""}
+            />
+          ) : (
+            <p className="text-sm text-gray-500">Loading Google sign-in...</p>
+          )}
+        </div>
+        {loading && <p className="text-center text-sm text-gray-500 mb-6">Signing in...</p>}
 
         <p className="text-sm text-gray-500 text-center">
           By signing in you agree to our terms. Your API keys are encrypted and stored securely.

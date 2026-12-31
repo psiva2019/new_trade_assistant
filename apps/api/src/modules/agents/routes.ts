@@ -2,7 +2,7 @@ import { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { authenticate } from "../../middleware/auth";
 import { query } from "../../db/client";
-import { enqueueAnalysis } from "../../bull/queues";
+import { enqueueAnalysis, enqueueAutoAnalysis } from "../../bull/queues";
 
 const AnalyzeSchema = z.object({
   symbol: z
@@ -11,6 +11,16 @@ const AnalyzeSchema = z.object({
     .toUpperCase()
     .regex(/^[A-Z0-9]{5,20}$/, "Invalid symbol (e.g. BTCUSDT)"),
   interval: z.enum(["1m", "5m", "15m", "30m", "1h", "2h", "4h", "1d"]).default("1h"),
+  model: z.string().trim().min(1).max(120).optional(),
+  fallbackModel: z.string().trim().min(1).max(120).optional(),
+  binanceMode: z.enum(["SPOT", "FUTURES", "BOTH"]).optional(),
+});
+
+const AutoAnalyzeSchema = z.object({
+  interval: z.enum(["1m", "5m", "15m", "30m", "1h", "2h", "4h", "1d"]).default("1h"),
+  model: z.string().trim().min(1).max(120).optional(),
+  fallbackModel: z.string().trim().min(1).max(120).optional(),
+  binanceMode: z.enum(["SPOT", "FUTURES", "BOTH"]).optional(),
 });
 
 function limitFromQuery(raw: unknown, fallback = 50): number {
@@ -42,14 +52,58 @@ export function agentRoutes(app: FastifyInstance, prefix = "") {
         return reply.status(409).send({ error: "Trading is paused (kill-switch active)" });
       }
 
-      const { symbol, interval } = parsed.data;
-      const job = await enqueueAnalysis(userId, symbol, interval);
+      const { symbol, interval, model, fallbackModel, binanceMode } = parsed.data;
+      const job = await enqueueAnalysis(userId, symbol, interval, { model, fallbackModel, binanceMode });
       return reply.send({
         ok: true,
         queued: true,
+        mode: "manual",
         symbol,
         interval,
+        binanceMode: binanceMode ?? null,
+        model: model ?? null,
+        fallbackModel: fallbackModel ?? null,
         jobId: job.job.id,
+        runId: job.runId,
+        testnet: settings[0].testnet,
+      });
+    }
+  );
+
+  // Trigger an automatic analysis flow: Market Coin Analyser picks the coin, then TA + sentiment + super (+ execution)
+  app.post(
+    `${prefix}/analyze/auto`,
+    { preHandler: [authenticate] },
+    async (request, reply) => {
+      const userId = (request.user as { sub: string }).sub;
+      const parsed = AutoAnalyzeSchema.safeParse(request.body ?? {});
+      if (!parsed.success) {
+        return reply.status(400).send({ error: "Invalid input", details: parsed.error.flatten() });
+      }
+
+      const settings = (await query(
+        "SELECT paused, testnet FROM user_settings WHERE user_id = $1",
+        [userId]
+      )) as any[];
+      if (settings.length === 0) {
+        return reply.status(400).send({ error: "Settings not configured" });
+      }
+      if (settings[0].paused) {
+        return reply.status(409).send({ error: "Trading is paused (kill-switch active)" });
+      }
+
+      const { interval, model, fallbackModel, binanceMode } = parsed.data;
+      const { job, runId } = await enqueueAutoAnalysis(userId, interval, { model, fallbackModel, binanceMode });
+      return reply.send({
+        ok: true,
+        queued: true,
+        mode: "auto",
+        interval,
+        binanceMode: binanceMode ?? null,
+        model: model ?? null,
+        fallbackModel: fallbackModel ?? null,
+        jobId: job.id,
+        runId,
         testnet: settings[0].testnet,
       });
     }
@@ -62,18 +116,29 @@ export function agentRoutes(app: FastifyInstance, prefix = "") {
       const userId = (request.user as { sub: string }).sub;
       const limit = limitFromQuery(request.query);
       const rows = (await query(
-        `SELECT id, symbol, side, agent, confidence, reasoning, executed, created_at
+        `SELECT id, run_id, symbol, side, agent, confidence, reasoning, model, prompt,
+                input_tokens, output_tokens, thought_tokens, total_tokens, cost_usd, latency_ms,
+                executed, created_at
          FROM decision_traces WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2`,
         [userId, limit]
       )) as any[];
       return reply.send({
         decisions: rows.map((r) => ({
           id: r.id,
+          runId: r.run_id ?? null,
           symbol: r.symbol,
           side: r.side,
           agent: r.agent,
           confidence: Number(r.confidence),
           reasoning: r.reasoning,
+          model: r.model ?? null,
+          prompt: r.prompt ?? null,
+          inputTokens: r.input_tokens !== null ? Number(r.input_tokens) : null,
+          outputTokens: r.output_tokens !== null ? Number(r.output_tokens) : null,
+          thoughtTokens: r.thought_tokens !== null ? Number(r.thought_tokens) : null,
+          totalTokens: r.total_tokens !== null ? Number(r.total_tokens) : null,
+          costUsd: r.cost_usd !== null ? Number(r.cost_usd) : null,
+          latencyMs: r.latency_ms !== null ? Number(r.latency_ms) : null,
           executed: r.executed,
           createdAt: r.created_at,
         })),
@@ -98,13 +163,14 @@ export function agentRoutes(app: FastifyInstance, prefix = "") {
       const userId = (request.user as { sub: string }).sub;
       const limit = limitFromQuery(request.query);
       const rows = (await query(
-        `SELECT id, symbol, side, entry_price, quantity, leverage, sl_price, tp_price, status, pnl, opened_at, closed_at
+        `SELECT id, market, symbol, side, entry_price, quantity, leverage, sl_price, tp_price, status, pnl, opened_at, closed_at
          FROM positions WHERE user_id = $1 ORDER BY opened_at DESC LIMIT $2`,
         [userId, limit]
       )) as any[];
       return reply.send({
         positions: rows.map((r) => ({
           id: r.id,
+          market: r.market ?? "SPOT",
           symbol: r.symbol,
           side: r.side,
           entryPrice: Number(r.entry_price),
@@ -128,13 +194,14 @@ export function agentRoutes(app: FastifyInstance, prefix = "") {
       const userId = (request.user as { sub: string }).sub;
       const limit = limitFromQuery(request.query);
       const rows = (await query(
-        `SELECT id, exchange_order_id, symbol, side, type, price, quantity, status, filled_qty, created_at
+        `SELECT id, market, exchange_order_id, symbol, side, type, price, quantity, status, filled_qty, created_at
          FROM orders WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2`,
         [userId, limit]
       )) as any[];
       return reply.send({
         orders: rows.map((r) => ({
           id: r.id,
+          market: r.market ?? "SPOT",
           exchangeOrderId: r.exchange_order_id,
           symbol: r.symbol,
           side: r.side,

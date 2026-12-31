@@ -7,10 +7,13 @@ import { encrypt, decrypt, maskSecret } from "../../lib/encryption";
 const SettingsSchema = z.object({
   binanceApiKey: z.string().min(1).optional(),
   binanceApiSecret: z.string().min(1).optional(),
+  binanceFuturesApiKey: z.string().min(1).optional(),
+  binanceFuturesApiSecret: z.string().min(1).optional(),
   binanceMode: z.enum(["SPOT", "FUTURES", "BOTH"]).default("SPOT"),
   testnet: z.boolean().default(true),
   aiBaseUrl: z.string().url().optional(),
   aiModel: z.string().optional(),
+  aiFallbackModel: z.string().optional(),
   aiApiKey: z.string().optional(),
   aiTemperature: z.number().min(0).max(2).default(0.7),
   riskMaxAllocationPct: z.number().min(0).max(100).default(10),
@@ -19,9 +22,70 @@ const SettingsSchema = z.object({
   riskDailyDrawdownKillPct: z.number().min(0).max(100).default(5),
   riskSlPct: z.number().min(0).default(2),
   riskTpPct: z.number().min(0).default(4),
+  autoPickEnabled: z.boolean().optional(),
+  autoPickIntervalMins: z.number().int().min(1).max(1440).optional(),
+});
+
+const AutoPickSchema = z.object({
+  enabled: z.boolean().optional(),
+  intervalMins: z.number().int().min(1).max(1440).optional(),
 });
 
 const PauseSchema = z.object({ paused: z.boolean() });
+
+async function buildAutoPickStatus(userId: string) {
+  const rows = (await query(
+    `SELECT
+       us.auto_pick_enabled,
+       us.auto_pick_interval_mins,
+       us.auto_pick_last_run_at,
+       us.risk_max_open_positions,
+       us.paused,
+       us.binance_mode,
+       (
+         SELECT COUNT(*)::int
+         FROM positions p
+         WHERE p.user_id = us.user_id AND p.status = 'open'
+       ) AS open_positions
+     FROM user_settings us
+     WHERE us.user_id = $1`,
+    [userId]
+  )) as any[];
+  if (rows.length === 0) return null;
+  const s = rows[0];
+  const autoPickEnabled = Boolean(s.auto_pick_enabled);
+  const autoPickIntervalMins = Math.max(1, Number(s.auto_pick_interval_mins ?? 10));
+  const autoPickLastRunAt = s.auto_pick_last_run_at
+    ? new Date(s.auto_pick_last_run_at).toISOString()
+    : null;
+  const openPositions = Number(s.open_positions ?? 0);
+  const maxOpenPositions = Math.max(1, Number(s.risk_max_open_positions ?? 5));
+  const paused = Boolean(s.paused);
+  const blockedByMaxPositions = openPositions >= maxOpenPositions;
+
+  let nextRunAt: string | null = null;
+  if (autoPickEnabled && !paused && !blockedByMaxPositions) {
+    if (autoPickLastRunAt) {
+      const target = new Date(autoPickLastRunAt).getTime() + autoPickIntervalMins * 60_000;
+      nextRunAt = new Date(Math.max(target, Date.now())).toISOString();
+    } else {
+      nextRunAt = new Date().toISOString();
+    }
+  }
+
+  return {
+    ok: true,
+    autoPickEnabled,
+    autoPickIntervalMins,
+    autoPickLastRunAt,
+    openPositions,
+    maxOpenPositions,
+    blockedByMaxPositions,
+    paused,
+    binanceMode: s.binance_mode,
+    nextRunAt,
+  };
+}
 
 function maskStored(encrypted: unknown): string | null {
   if (typeof encrypted !== "string" || encrypted.length === 0) return null;
@@ -52,6 +116,7 @@ export function settingsRoutes(app: FastifyInstance, prefix = "") {
         testnet: s.testnet,
         aiBaseUrl: s.ai_base_url,
         aiModel: s.ai_model,
+        aiFallbackModel: s.ai_fallback_model,
         aiTemperature: Number(s.ai_temperature),
         riskMaxAllocationPct: Number(s.risk_max_allocation_pct),
         riskMaxOpenPositions: Number(s.risk_max_open_positions),
@@ -59,9 +124,14 @@ export function settingsRoutes(app: FastifyInstance, prefix = "") {
         riskDailyDrawdownKillPct: Number(s.risk_daily_drawdown_kill_pct),
         riskSlPct: Number(s.risk_sl_pct),
         riskTpPct: Number(s.risk_tp_pct),
+        autoPickEnabled: Boolean(s.auto_pick_enabled),
+        autoPickIntervalMins: Math.max(1, Number(s.auto_pick_interval_mins ?? 10)),
+        autoPickLastRunAt: s.auto_pick_last_run_at ?? null,
         paused: s.paused,
         binanceApiKey: maskStored(s.binance_api_key_enc),
         binanceApiSecret: maskStored(s.binance_api_secret_enc),
+        binanceFuturesApiKey: maskStored(s.binance_futures_api_key_enc),
+        binanceFuturesApiSecret: maskStored(s.binance_futures_api_secret_enc),
         aiApiKey: maskStored(s.ai_api_key_enc),
       });
     }
@@ -95,6 +165,13 @@ export function settingsRoutes(app: FastifyInstance, prefix = "") {
         return reply.status(400).send({ error: "binanceApiKey and binanceApiSecret are required" });
       }
 
+      const futuresKeyEnc = data.binanceFuturesApiKey
+        ? encrypt(data.binanceFuturesApiKey)
+        : existing?.binance_futures_api_key_enc ?? null;
+      const futuresSecretEnc = data.binanceFuturesApiSecret
+        ? encrypt(data.binanceFuturesApiSecret)
+        : existing?.binance_futures_api_secret_enc ?? null;
+
       const aiKeyEnc = data.aiApiKey
         ? encrypt(data.aiApiKey)
         : existing?.ai_api_key_enc ?? null;
@@ -103,10 +180,13 @@ export function settingsRoutes(app: FastifyInstance, prefix = "") {
         userId,
         keyEnc,
         secretEnc,
+        futuresKeyEnc,
+        futuresSecretEnc,
         data.binanceMode,
         data.testnet,
-        data.aiBaseUrl || null,
-        data.aiModel || null,
+        data.aiBaseUrl?.trim() || null,
+        data.aiModel?.trim() || null,
+        data.aiFallbackModel?.trim() || null,
         aiKeyEnc,
         data.aiTemperature,
         data.riskMaxAllocationPct,
@@ -115,17 +195,21 @@ export function settingsRoutes(app: FastifyInstance, prefix = "") {
         data.riskDailyDrawdownKillPct,
         data.riskSlPct,
         data.riskTpPct,
+        data.autoPickEnabled ?? existing?.auto_pick_enabled ?? false,
+        data.autoPickIntervalMins ?? existing?.auto_pick_interval_mins ?? 10,
       ];
 
       if (existing) {
         await query(
           `UPDATE user_settings SET
             binance_api_key_enc=$2, binance_api_secret_enc=$3,
-            binance_mode=$4, testnet=$5, ai_base_url=$6, ai_model=$7,
-            ai_api_key_enc=$8, ai_temperature=$9,
-            risk_max_allocation_pct=$10, risk_max_open_positions=$11,
-            risk_max_leverage=$12, risk_daily_drawdown_kill_pct=$13,
-            risk_sl_pct=$14, risk_tp_pct=$15,
+            binance_futures_api_key_enc=$4, binance_futures_api_secret_enc=$5,
+            binance_mode=$6, testnet=$7, ai_base_url=$8, ai_model=$9,
+            ai_fallback_model=$10, ai_api_key_enc=$11, ai_temperature=$12,
+            risk_max_allocation_pct=$13, risk_max_open_positions=$14,
+            risk_max_leverage=$15, risk_daily_drawdown_kill_pct=$16,
+            risk_sl_pct=$17, risk_tp_pct=$18,
+            auto_pick_enabled=$19, auto_pick_interval_mins=$20,
             updated_at=NOW()
           WHERE user_id=$1`,
           values
@@ -133,16 +217,64 @@ export function settingsRoutes(app: FastifyInstance, prefix = "") {
       } else {
         await query(
           `INSERT INTO user_settings
-            (user_id, binance_api_key_enc, binance_api_secret_enc, binance_mode, testnet,
-             ai_base_url, ai_model, ai_api_key_enc, ai_temperature,
+            (user_id, binance_api_key_enc, binance_api_secret_enc,
+             binance_futures_api_key_enc, binance_futures_api_secret_enc,
+             binance_mode, testnet, ai_base_url, ai_model, ai_fallback_model,
+             ai_api_key_enc, ai_temperature,
              risk_max_allocation_pct, risk_max_open_positions, risk_max_leverage,
-             risk_daily_drawdown_kill_pct, risk_sl_pct, risk_tp_pct)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+             risk_daily_drawdown_kill_pct, risk_sl_pct, risk_tp_pct,
+             auto_pick_enabled, auto_pick_interval_mins)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
           values
         );
       }
 
       return reply.send({ ok: true });
+    }
+  );
+
+  // Auto-Pick scheduler status & quick configuration (from dashboard)
+  app.get(
+    `${prefix}/settings/auto-pick`,
+    { preHandler: [authenticate] },
+    async (request, reply) => {
+      const userId = (request.user as { sub: string }).sub;
+      const status = await buildAutoPickStatus(userId);
+      if (!status) {
+        return reply.status(400).send({ ok: false, error: "Settings not configured" });
+      }
+      return reply.send(status);
+    }
+  );
+
+  app.post(
+    `${prefix}/settings/auto-pick`,
+    { preHandler: [authenticate] },
+    async (request, reply) => {
+      const userId = (request.user as { sub: string }).sub;
+      const parsed = AutoPickSchema.safeParse(request.body ?? {});
+      if (!parsed.success) {
+        return reply.status(400).send({ error: "Invalid auto-pick config", details: parsed.error.flatten() });
+      }
+      const existingRows = (await query(
+        "SELECT auto_pick_enabled, auto_pick_interval_mins FROM user_settings WHERE user_id = $1",
+        [userId]
+      )) as any[];
+      if (existingRows.length === 0) {
+        return reply.status(400).send({ error: "Settings not configured" });
+      }
+      const nextEnabled = parsed.data.enabled ?? Boolean(existingRows[0].auto_pick_enabled);
+      const nextInterval =
+        parsed.data.intervalMins ?? Math.max(1, Number(existingRows[0].auto_pick_interval_mins ?? 10));
+
+      await query(
+        `UPDATE user_settings
+         SET auto_pick_enabled = $2, auto_pick_interval_mins = $3, updated_at = NOW()
+         WHERE user_id = $1`,
+        [userId, nextEnabled, nextInterval]
+      );
+      const status = await buildAutoPickStatus(userId);
+      return reply.send(status);
     }
   );
 

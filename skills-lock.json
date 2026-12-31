@@ -6,6 +6,11 @@
       "skillPath": "skills/security-audit/SKILL.md",
       "source": "cloudflare/security-audit-skill",
       "sourceType": "github"
+    },
+    "caveman-chat": {
+      "skillPath": ".agents/skills/caveman-chat/SKILL.md",
+      "source": "local",
+      "sourceType": "local"
     }
   },
   "version": 2
