@@ -111,9 +111,9 @@ html.dark {
 }
 
 .theme-toggle {
-  border-color: rgb(255 255 255 / 0.65);
-  background: rgb(255 255 255 / 0.82);
-  color: #1e293b;
+  border-color: rgb(148 163 184 / 0.35);
+  background: rgb(255 255 255 / 0.9);
+  color: #0f172a;
 }
 
 .dark .theme-toggle {
