@@ -46,7 +46,9 @@ jobs:
 
       - name: Install mobile dependencies
         working-directory: apps/mobile
-        run: pnpm install --frozen-lockfile
+        run: |
+          pnpm install --frozen-lockfile --node-linker hoisted
+          node -e "require.resolve('babel-preset-expo')"
 
       - name: Type-check mobile app
         working-directory: apps/mobile
