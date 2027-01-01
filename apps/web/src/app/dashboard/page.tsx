@@ -252,8 +252,14 @@ interface Position {
   markPrice?: number | null;
   quantity: number;
   leverage: number;
+  marginType?: string | null;
+  entryOrderId?: string | null;
   slPrice: number | null;
   tpPrice: number | null;
+  slPlaced?: boolean;
+  tpPlaced?: boolean;
+  protectionError?: string | null;
+  srNote?: string | null;
   status: string;
   pnl: number;
   unrealizedPnl?: number | null;
