@@ -225,6 +225,67 @@ async function main() {
       );
     `);
 
+    await client.query(`ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS event_guard_enabled BOOLEAN NOT NULL DEFAULT true;`);
+    await client.query(`ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS event_monitor_enabled BOOLEAN NOT NULL DEFAULT false;`);
+    await client.query(`ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS event_notify_enabled BOOLEAN NOT NULL DEFAULT true;`);
+    await client.query(`ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS event_allocation_pct NUMERIC(5,2) NOT NULL DEFAULT 5.00;`);
+    await client.query(`ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS event_pre_buffer_mins INTEGER NOT NULL DEFAULT 15;`);
+    await client.query(`ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS event_post_window_mins INTEGER NOT NULL DEFAULT 30;`);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS market_events (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id UUID REFERENCES users(id),
+        title TEXT NOT NULL,
+        category VARCHAR(30) NOT NULL,
+        impact VARCHAR(16) NOT NULL DEFAULT 'HIGH',
+        source VARCHAR(20) NOT NULL DEFAULT 'manual',
+        external_key TEXT UNIQUE,
+        symbols JSONB NOT NULL DEFAULT '[]',
+        notes TEXT,
+        start_at TIMESTAMP NOT NULL,
+        pre_buffer_mins INTEGER NOT NULL DEFAULT 15,
+        post_window_mins INTEGER NOT NULL DEFAULT 30,
+        enabled BOOLEAN NOT NULL DEFAULT true,
+        created_at TIMESTAMP DEFAULT NOW() NOT NULL
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS user_event_overrides (
+        user_id UUID REFERENCES users(id) ON DELETE CASCADE NOT NULL,
+        event_id UUID REFERENCES market_events(id) ON DELETE CASCADE NOT NULL,
+        enabled BOOLEAN NOT NULL,
+        updated_at TIMESTAMP DEFAULT NOW() NOT NULL,
+        PRIMARY KEY (user_id, event_id)
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS event_monitor_runs (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id UUID REFERENCES users(id) ON DELETE CASCADE NOT NULL,
+        event_id UUID REFERENCES market_events(id) ON DELETE CASCADE NOT NULL,
+        status VARCHAR(24) NOT NULL DEFAULT 'PRE_PAUSE',
+        checks_count INTEGER NOT NULL DEFAULT 0,
+        last_check_at TIMESTAMP,
+        last_note TEXT,
+        selected_symbol TEXT,
+        selected_market VARCHAR(16),
+        selected_side VARCHAR(10),
+        trade_executed BOOLEAN NOT NULL DEFAULT false,
+        position_id UUID,
+        notified_start BOOLEAN NOT NULL DEFAULT false,
+        notified_end BOOLEAN NOT NULL DEFAULT false,
+        created_at TIMESTAMP DEFAULT NOW() NOT NULL,
+        updated_at TIMESTAMP DEFAULT NOW() NOT NULL,
+        UNIQUE (user_id, event_id)
+      );
+    `);
+
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_market_events_start_at ON market_events(start_at);`);
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_event_monitor_runs_user_status ON event_monitor_runs(user_id, status);`);
+
     console.log("All tables created successfully");
   } finally {
     client.release();

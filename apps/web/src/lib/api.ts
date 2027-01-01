@@ -81,6 +81,16 @@ export async function apiPut(path: string, body: unknown) {
   return handleResponse(res, Boolean(headers.Authorization));
 }
 
+export async function apiPatch(path: string, body: unknown) {
+  const headers = authHeaders();
+  const res = await fetch(`${API_URL}${path}`, {
+    method: "PATCH",
+    headers,
+    body: JSON.stringify(body),
+  });
+  return handleResponse(res, Boolean(headers.Authorization));
+}
+
 export async function apiDelete(path: string) {
   const headers = authHeaders();
   const res = await fetch(`${API_URL}${path}`, { headers, method: "DELETE" });

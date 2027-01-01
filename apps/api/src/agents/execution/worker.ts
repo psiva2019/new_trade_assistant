@@ -20,6 +20,49 @@ interface ExecutionJobData {
   reasoning: string;
   traceId?: string;
   binanceMode?: "SPOT" | "FUTURES" | "BOTH";
+  source?: "manual" | "scheduler" | "event";
+  orderType?: "LIMIT" | "MARKET";
+  allocationPct?: number;
+  maxLeverageOverride?: number;
+  slPctOverride?: number;
+  tpPctOverride?: number;
+  eventId?: string;
+  eventTitle?: string;
+}
+
+async function finalizeEventRun(
+  userId: string,
+  eventId: string | undefined,
+  status: "EXECUTED" | "SKIPPED",
+  note: string,
+  extras?: { symbol?: string; market?: string; side?: string; tradeExecuted?: boolean }
+) {
+  if (!eventId) return;
+  try {
+    await query(
+      `UPDATE event_monitor_runs
+       SET status = $3,
+           trade_executed = COALESCE($4, trade_executed),
+           selected_symbol = COALESCE($5, selected_symbol),
+           selected_market = COALESCE($6, selected_market),
+           selected_side = COALESCE($7, selected_side),
+           last_note = $8,
+           updated_at = NOW()
+       WHERE user_id = $1 AND event_id = $2`,
+      [
+        userId,
+        eventId,
+        status,
+        extras?.tradeExecuted ?? null,
+        extras?.symbol ?? null,
+        extras?.market ?? null,
+        extras?.side ?? null,
+        note.slice(0, 500),
+      ]
+    );
+  } catch (err: any) {
+    console.warn(`[execution-agent] failed to update event_monitor_runs: ${err?.message ?? err}`);
+  }
 }
 
 async function recordExecutionTrace(
@@ -54,9 +97,18 @@ async function runSpotExecution(
   existing: any | undefined,
   action: "OPEN_LONG" | "CLOSE_LONG"
 ) {
-  const { userId, runId, symbol, side, confidence, reasoning, traceId } = jobData;
+  const { userId, runId, symbol, side, confidence, reasoning, traceId, eventId, eventTitle } = jobData;
+  const isEventOrder = jobData.source === "event" || jobData.orderType === "MARKET";
   const skip = async (reason: string) => {
     await recordExecutionTrace(userId, symbol, "HOLD", 0, `SKIPPED [SPOT]: ${reason}`, runId);
+    if (isEventOrder && eventId) {
+      await finalizeEventRun(userId, eventId, "SKIPPED", `SPOT skipped: ${reason}`, {
+        symbol,
+        market: "SPOT",
+        side,
+        tradeExecuted: false,
+      });
+    }
     return { executed: false, skipped: true, market: "SPOT", reason };
   };
 
@@ -122,30 +174,77 @@ async function runSpotExecution(
   // For new entries: compute S/R-aware LIMIT price, SL, and TP
   let plan: ReturnType<typeof computeTradePlan> | null = null;
   let sizingPrice = livePrice;
+  const effectiveAllocPct =
+    isEventOrder && jobData.allocationPct != null
+      ? Math.min(5, Math.max(1, jobData.allocationPct))
+      : ctx.risk.maxAllocationPct;
+  const effectiveSlPct =
+    isEventOrder && jobData.slPctOverride != null
+      ? Math.min(4, Math.max(1, jobData.slPctOverride))
+      : ctx.risk.slPct;
+  const effectiveTpPct =
+    isEventOrder && jobData.tpPctOverride != null
+      ? Math.min(10, Math.max(2, jobData.tpPctOverride))
+      : ctx.risk.tpPct;
+
   if (action === "OPEN_LONG") {
-    let klines: unknown[][] = [];
-    try {
-      klines = await ctx.binance.klines(symbol, "1h", 100);
-    } catch {
-      klines = [];
+    if (isEventOrder) {
+      const slRaw = livePrice * (1 - effectiveSlPct / 100);
+      const tpRaw = livePrice * (1 + effectiveTpPct / 100);
+      const tickDec = parseStepDecimals(tickSize);
+      const slStr = roundDownToStep(slRaw, tickSize);
+      const tpStr = roundDownToStep(tpRaw, tickSize);
+      const slLimitRaw = slRaw * 0.997;
+      const slLimitStr = roundDownToStep(slLimitRaw, tickSize);
+      plan = {
+        entryPrice: livePrice,
+        entryPriceStr: livePrice.toFixed(tickDec),
+        slPrice: Number(slStr),
+        slPriceStr: slStr,
+        slLimitPrice: Number(slLimitStr),
+        slLimitPriceStr: slLimitStr,
+        tpPrice: Number(tpStr),
+        tpPriceStr: tpStr,
+        rrRatio: effectiveSlPct > 0 ? Number((effectiveTpPct / effectiveSlPct).toFixed(2)) : 0,
+        supportUsed: null,
+        resistanceUsed: null,
+        atr: 0,
+        usedSrEntry: false,
+        usedSrSl: false,
+        usedSrTp: false,
+        reasoning: `Event MARKET entry (${eventTitle ?? "Market Event"}): SL -${effectiveSlPct}% / TP +${effectiveTpPct}%`,
+      };
+      sizingPrice = livePrice;
+    } else {
+      let klines: unknown[][] = [];
+      try {
+        klines = await ctx.binance.klines(symbol, "1h", 100);
+      } catch {
+        klines = [];
+      }
+      const sr = computeSupportResistance(klines, livePrice);
+      plan = computeTradePlan({
+        side: "BUY",
+        currentPrice: livePrice,
+        sr,
+        risk: { slPct: ctx.risk.slPct, tpPct: ctx.risk.tpPct },
+        tickSize,
+      });
+      sizingPrice = plan.entryPrice > 0 ? plan.entryPrice : livePrice;
     }
-    const sr = computeSupportResistance(klines, livePrice);
-    plan = computeTradePlan({
-      side: "BUY",
-      currentPrice: livePrice,
-      sr,
-      risk: { slPct: ctx.risk.slPct, tpPct: ctx.risk.tpPct },
-      tickSize,
-    });
-    sizingPrice = plan.entryPrice > 0 ? plan.entryPrice : livePrice;
   }
 
   let bumpedToMinNotional = false;
-  let targetNotional = freeUsdt * (ctx.risk.maxAllocationPct / 100);
+  let targetNotional = freeUsdt * (effectiveAllocPct / 100);
   // Ensure the entry is large enough that even the SL limit order (below entry + fee + cushion) clears minNotional
-  const slNotionalFactor = 1 + (Math.max(0, ctx.risk.slPct) + 1.5) / 100;
+  const slNotionalFactor = 1 + (Math.max(0, effectiveSlPct) + 1.5) / 100;
   const minEntryForOco = minNotional * slNotionalFactor;
   if (action === "OPEN_LONG" && targetNotional < minEntryForOco) {
+    if (isEventOrder) {
+      return skip(
+        `Event 5% cap (${targetNotional.toFixed(2)} USDT) is below minimum notional ${minEntryForOco.toFixed(2)} USDT (strict no-bump rule)`
+      );
+    }
     if (freeUsdt >= minEntryForOco) {
       targetNotional = minEntryForOco;
       bumpedToMinNotional = true;
@@ -168,10 +267,11 @@ async function runSpotExecution(
   let quantity = roundDownToStep(rawQty, stepSize);
   let qtyNum = Number(quantity);
 
-  // If rounding down to stepSize dropped just under minNotional, bump by 1 step if balance allows
+  // If rounding down to stepSize dropped just under minNotional, bump by 1 step only for normal orders
   const stepNum = Number(stepSize);
   if (
     action === "OPEN_LONG" &&
+    !isEventOrder &&
     Number.isFinite(stepNum) &&
     stepNum > 0 &&
     qtyNum * sizingPrice < minNotional &&
@@ -190,8 +290,9 @@ async function runSpotExecution(
     return skip(`Order notional ${notionalValue.toFixed(2)} USDT below minimum ${minNotional} USDT`);
   }
 
-  // Entries use LIMIT GTC anchored to Support/Resistance; closes stay MARKET for guaranteed exit
-  const orderType: "LIMIT" | "MARKET" = action === "OPEN_LONG" && plan ? "LIMIT" : "MARKET";
+  // Normal entries use LIMIT GTC anchored to S/R; event entries and closes use MARKET
+  const orderType: "LIMIT" | "MARKET" =
+    action === "OPEN_LONG" && plan && !isEventOrder ? "LIMIT" : "MARKET";
   const order = (await ctx.binance.placeOrder(
     symbol,
     side,
@@ -218,12 +319,19 @@ async function runSpotExecution(
   );
 
   let positionNote = "";
-  let pushEvent: "ENTRY" | "CLOSE" | "SL_TP_FAILED" = action === "OPEN_LONG" ? "ENTRY" : "CLOSE";
-  let pushTitle = `[SPOT] ${side} ${symbol}`;
+  let pushEvent: "ENTRY" | "CLOSE" | "SL_TP_FAILED" | "EVENT_ENTRY" =
+    isEventOrder && action === "OPEN_LONG"
+      ? "EVENT_ENTRY"
+      : action === "OPEN_LONG"
+        ? "ENTRY"
+        : "CLOSE";
+  let pushTitle = isEventOrder && action === "OPEN_LONG"
+    ? `[EVENT SPOT] ${side} ${symbol}`
+    : `[SPOT] ${side} ${symbol}`;
 
   if (action === "OPEN_LONG" && plan) {
-    const slPrice = ctx.risk.slPct > 0 ? plan.slPrice : null;
-    const tpPrice = ctx.risk.tpPct > 0 ? plan.tpPrice : null;
+    const slPrice = effectiveSlPct > 0 ? plan.slPrice : null;
+    const tpPrice = effectiveTpPct > 0 ? plan.tpPrice : null;
     const isFilled = orderStatus === "FILLED" || executedQty >= qtyNum * 0.999;
 
     if (isFilled) {
@@ -300,14 +408,22 @@ async function runSpotExecution(
     symbol,
     side,
     confidence,
-    `[SPOT] Order ${exchangeOrderId} (${orderType}) ${orderStatus}: ${positionNote}${allocNote}. Risk: alloc ${ctx.risk.maxAllocationPct}% SL ${ctx.risk.slPct}% TP ${ctx.risk.tpPct}%. ${reasoning}`,
+    `[SPOT] Order ${exchangeOrderId} (${orderType}) ${orderStatus}: ${positionNote}${allocNote}. Risk: alloc ${effectiveAllocPct}% SL ${effectiveSlPct}% TP ${effectiveTpPct}%. ${reasoning}`,
     runId
   );
+  if (isEventOrder && eventId && action === "OPEN_LONG") {
+    await finalizeEventRun(userId, eventId, "EXECUTED", positionNote, {
+      symbol,
+      market: "SPOT",
+      side,
+      tradeExecuted: true,
+    });
+  }
   void sendExpoPush(userId, {
     eventType: pushEvent,
     title: pushTitle,
     body: positionNote,
-    data: { market: "SPOT", symbol, side, orderType, orderId: exchangeOrderId },
+    data: { market: "SPOT", symbol, side, orderType, orderId: exchangeOrderId, ...(eventId ? { eventId } : {}) },
   });
 
   return {
@@ -330,9 +446,18 @@ async function runFuturesExecution(
   existing: any | undefined,
   action: "OPEN_LONG" | "OPEN_SHORT" | "CLOSE_LONG" | "CLOSE_SHORT"
 ) {
-  const { userId, runId, symbol, side, confidence, reasoning, traceId } = jobData;
+  const { userId, runId, symbol, side, confidence, reasoning, traceId, eventId, eventTitle } = jobData;
+  const isEventOrder = jobData.source === "event" || jobData.orderType === "MARKET";
   const skip = async (reason: string) => {
     await recordExecutionTrace(userId, symbol, "HOLD", 0, `SKIPPED [FUTURES]: ${reason}`, runId);
+    if (isEventOrder && eventId) {
+      await finalizeEventRun(userId, eventId, "SKIPPED", `FUTURES skipped: ${reason}`, {
+        symbol,
+        market: "FUTURES",
+        side,
+        tradeExecuted: false,
+      });
+    }
     return { executed: false, skipped: true, market: "FUTURES", reason };
   };
 
@@ -360,7 +485,23 @@ async function runFuturesExecution(
   const isOpen = action === "OPEN_LONG" || action === "OPEN_SHORT";
   const posSide: "LONG" | "SHORT" =
     action === "OPEN_LONG" || action === "CLOSE_LONG" ? "LONG" : "SHORT";
-  const leverage = Math.max(1, Math.min(20, Math.floor(ctx.risk.maxLeverage || 1)));
+  const baseLeverage = Math.max(1, Math.min(20, Math.floor(ctx.risk.maxLeverage || 1)));
+  const leverage =
+    isEventOrder && jobData.maxLeverageOverride != null
+      ? Math.max(1, Math.min(baseLeverage, Math.floor(jobData.maxLeverageOverride)))
+      : baseLeverage;
+  const effectiveAllocPct =
+    isEventOrder && jobData.allocationPct != null
+      ? Math.min(5, Math.max(1, jobData.allocationPct))
+      : ctx.risk.maxAllocationPct;
+  const effectiveSlPct =
+    isEventOrder && jobData.slPctOverride != null
+      ? Math.min(4, Math.max(1, jobData.slPctOverride))
+      : ctx.risk.slPct;
+  const effectiveTpPct =
+    isEventOrder && jobData.tpPctOverride != null
+      ? Math.min(10, Math.max(2, jobData.tpPctOverride))
+      : ctx.risk.tpPct;
 
   const info = (await ctx.binance.futuresExchangeInfo(symbol)) as any;
   const symbolInfo = info?.symbols?.[0];
@@ -429,31 +570,65 @@ async function runFuturesExecution(
       }
     }
 
-    // 3. Compute S/R-aware LIMIT entry, SL, and TP from Futures klines
-    let klines: unknown[][] = [];
-    try {
-      klines = await ctx.binance.futuresKlines(symbol, "1h", 100);
-    } catch {
+    // 3. Compute plan: event orders use live MARKET price + event SL/TP; normal orders use S/R LIMIT
+    if (isEventOrder) {
+      const slRaw = side === "BUY" ? livePrice * (1 - effectiveSlPct / 100) : livePrice * (1 + effectiveSlPct / 100);
+      const tpRaw = side === "BUY" ? livePrice * (1 + effectiveTpPct / 100) : livePrice * (1 - effectiveTpPct / 100);
+      const tickDec = parseStepDecimals(tickSize);
+      const slStr = roundDownToStep(slRaw, tickSize);
+      const tpStr = roundDownToStep(tpRaw, tickSize);
+      const slLimitRaw = side === "BUY" ? slRaw * 0.997 : slRaw * 1.003;
+      const slLimitStr = roundDownToStep(slLimitRaw, tickSize);
+      plan = {
+        entryPrice: livePrice,
+        entryPriceStr: livePrice.toFixed(tickDec),
+        slPrice: Number(slStr),
+        slPriceStr: slStr,
+        slLimitPrice: Number(slLimitStr),
+        slLimitPriceStr: slLimitStr,
+        tpPrice: Number(tpStr),
+        tpPriceStr: tpStr,
+        rrRatio: effectiveSlPct > 0 ? Number((effectiveTpPct / effectiveSlPct).toFixed(2)) : 0,
+        supportUsed: null,
+        resistanceUsed: null,
+        atr: 0,
+        usedSrEntry: false,
+        usedSrSl: false,
+        usedSrTp: false,
+        reasoning: `Event MARKET entry (${eventTitle ?? "Market Event"}): ISOLATED ${leverage}x, SL ${effectiveSlPct}% / TP ${effectiveTpPct}%`,
+      };
+      sizingPrice = livePrice;
+    } else {
+      let klines: unknown[][] = [];
       try {
-        klines = await ctx.binance.klines(symbol, "1h", 100);
+        klines = await ctx.binance.futuresKlines(symbol, "1h", 100);
       } catch {
-        klines = [];
+        try {
+          klines = await ctx.binance.klines(symbol, "1h", 100);
+        } catch {
+          klines = [];
+        }
       }
+      const sr = computeSupportResistance(klines, livePrice);
+      plan = computeTradePlan({
+        side,
+        currentPrice: livePrice,
+        sr,
+        risk: { slPct: ctx.risk.slPct, tpPct: ctx.risk.tpPct },
+        tickSize,
+      });
+      sizingPrice = plan.entryPrice > 0 ? plan.entryPrice : livePrice;
     }
-    const sr = computeSupportResistance(klines, livePrice);
-    plan = computeTradePlan({
-      side,
-      currentPrice: livePrice,
-      sr,
-      risk: { slPct: ctx.risk.slPct, tpPct: ctx.risk.tpPct },
-      tickSize,
-    });
-    sizingPrice = plan.entryPrice > 0 ? plan.entryPrice : livePrice;
 
-    const marginUsdt = available * (ctx.risk.maxAllocationPct / 100);
+    const marginUsdt = available * (effectiveAllocPct / 100);
     maxNotionalAvailable = available * leverage;
     let targetNotional = marginUsdt * leverage;
     if (targetNotional < minNotional) {
+      if (isEventOrder) {
+        return skip(
+          `Event ${effectiveAllocPct}% margin (${targetNotional.toFixed(2)} USDT notional at ${leverage}x) below minimum ${minNotional} USDT (strict no-bump rule)`
+        );
+      }
       const safeMin = minNotional * 1.02;
       if (maxNotionalAvailable >= safeMin) {
         targetNotional = safeMin;
@@ -498,6 +673,7 @@ async function runFuturesExecution(
   const stepNum = Number(stepSize);
   if (
     isOpen &&
+    !isEventOrder &&
     Number.isFinite(stepNum) &&
     stepNum > 0 &&
     qtyNum * sizingPrice < minNotional &&
@@ -515,8 +691,8 @@ async function runFuturesExecution(
     return skip(`Order notional ${notionalValue.toFixed(2)} USDT below futures minimum ${minNotional} USDT`);
   }
 
-  // New Futures entries use LIMIT GTC anchored to S/R; closes use MARKET for guaranteed exit
-  const orderType: "LIMIT" | "MARKET" = isOpen && plan ? "LIMIT" : "MARKET";
+  // Normal Futures entries use LIMIT GTC anchored to S/R; event entries and closes use MARKET
+  const orderType: "LIMIT" | "MARKET" = isOpen && plan && !isEventOrder ? "LIMIT" : "MARKET";
   const order = (await ctx.binance.futuresPlaceOrder(symbol, side, orderType, quantity, {
     price: orderType === "LIMIT" && plan ? plan.entryPriceStr : undefined,
     timeInForce: orderType === "LIMIT" ? "GTC" : undefined,
@@ -541,12 +717,19 @@ async function runFuturesExecution(
   );
 
   let positionNote = "";
-  let pushEvent: "ENTRY" | "CLOSE" | "SL_TP_FAILED" = isOpen ? "ENTRY" : "CLOSE";
-  let pushTitle = `[FUTURES ISOLATED ${leverage}x] ${side} ${symbol}`;
+  let pushEvent: "ENTRY" | "CLOSE" | "SL_TP_FAILED" | "EVENT_ENTRY" =
+    isEventOrder && isOpen
+      ? "EVENT_ENTRY"
+      : isOpen
+        ? "ENTRY"
+        : "CLOSE";
+  let pushTitle = isEventOrder && isOpen
+    ? `[EVENT FUTURES ${leverage}x] ${side} ${symbol}`
+    : `[FUTURES ISOLATED ${leverage}x] ${side} ${symbol}`;
 
   if (isOpen && plan) {
-    const slPrice = ctx.risk.slPct > 0 ? plan.slPrice : null;
-    const tpPrice = ctx.risk.tpPct > 0 ? plan.tpPrice : null;
+    const slPrice = effectiveSlPct > 0 ? plan.slPrice : null;
+    const tpPrice = effectiveTpPct > 0 ? plan.tpPrice : null;
     const isFilled = orderStatus === "FILLED" || executedQty >= qtyNum * 0.999;
 
     if (isFilled) {
@@ -628,14 +811,22 @@ async function runFuturesExecution(
     symbol,
     side,
     confidence,
-    `[FUTURES ISOLATED] Order ${exchangeOrderId} (${orderType}) ${orderStatus}: ${positionNote}${allocNote}. Risk: alloc ${ctx.risk.maxAllocationPct}% lev ${leverage}x SL ${ctx.risk.slPct}% TP ${ctx.risk.tpPct}%. ${reasoning}`,
+    `[FUTURES ISOLATED] Order ${exchangeOrderId} (${orderType}) ${orderStatus}: ${positionNote}${allocNote}. Risk: alloc ${effectiveAllocPct}% lev ${leverage}x SL ${effectiveSlPct}% TP ${effectiveTpPct}%. ${reasoning}`,
     runId
   );
+  if (isEventOrder && eventId && isOpen) {
+    await finalizeEventRun(userId, eventId, "EXECUTED", positionNote, {
+      symbol,
+      market: "FUTURES",
+      side,
+      tradeExecuted: true,
+    });
+  }
   void sendExpoPush(userId, {
     eventType: pushEvent,
     title: pushTitle,
     body: positionNote,
-    data: { market: "FUTURES", symbol, side, leverage, marginType: "ISOLATED", orderType, orderId: exchangeOrderId },
+    data: { market: "FUTURES", symbol, side, leverage, marginType: "ISOLATED", orderType, orderId: exchangeOrderId, ...(eventId ? { eventId } : {}) },
   });
 
   return {
@@ -655,12 +846,20 @@ async function runFuturesExecution(
 }
 
 async function runExecution(job: Job<ExecutionJobData>) {
-  const { userId, runId, symbol, side, binanceMode } = job.data;
+  const { userId, runId, symbol, side, binanceMode, eventId } = job.data;
+  const isEventOrder = job.data.source === "event" || job.data.orderType === "MARKET";
   const ctx = await loadAgentContext(userId);
   const effectiveMode = binanceMode ?? ctx.binanceMode;
 
   const skip = async (reason: string) => {
     await recordExecutionTrace(userId, symbol, "HOLD", 0, `SKIPPED: ${reason}`, runId);
+    if (isEventOrder && eventId) {
+      await finalizeEventRun(userId, eventId, "SKIPPED", reason, {
+        symbol,
+        side,
+        tradeExecuted: false,
+      });
+    }
     return { executed: false, skipped: true, reason };
   };
 
@@ -675,8 +874,11 @@ async function runExecution(job: Job<ExecutionJobData>) {
 
   const existing = activePositions.find((p) => p.symbol === symbol);
 
-  // If a position/pending order is already active for this symbol, manage/close it on the SAME market.
+  // Event orders must NEVER accidentally close/reverse an unrelated normal position
   if (existing) {
+    if (isEventOrder) {
+      return skip(`Event order skipped: existing ${existing.status.toUpperCase()} ${existing.market} ${existing.side} on ${symbol}`);
+    }
     const posMarket: "SPOT" | "FUTURES" = existing.market === "FUTURES" ? "FUTURES" : "SPOT";
     if (existing.side === "LONG" && side === "SELL") {
       return posMarket === "FUTURES"

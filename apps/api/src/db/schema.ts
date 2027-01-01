@@ -3,7 +3,7 @@ import { pgTable, uuid, text, boolean, integer, pgEnum, timestamp, numeric, json
 export const userRoleEnum = pgEnum("user_role", ["user", "admin"]);
 export const binanceModeEnum = pgEnum("binance_mode", ["SPOT", "FUTURES", "BOTH"]);
 export const decisionSideEnum = pgEnum("decision_side", ["BUY", "SELL", "LONG", "SHORT", "HOLD"]);
-export const agentEnum = pgEnum("agent", ["scanner", "super", "ta", "sentiment", "execution", "reporter"]);
+export const agentEnum = pgEnum("agent", ["scanner", "super", "ta", "sentiment", "event", "execution", "reporter"]);
 export const positionStatusEnum = pgEnum("position_status", ["pending", "open", "closed", "canceled"]);
 export const orderStatusEnum = pgEnum("order_status", ["NEW", "PARTIALLY_FILLED", "FILLED", "CANCELED", "REJECTED"]);
 
@@ -39,6 +39,12 @@ export const userSettings = pgTable("user_settings", {
   autoPickEnabled: boolean("auto_pick_enabled").notNull().default(false),
   autoPickIntervalMins: integer("auto_pick_interval_mins").notNull().default(10),
   autoPickLastRunAt: timestamp("auto_pick_last_run_at"),
+  eventGuardEnabled: boolean("event_guard_enabled").notNull().default(true),
+  eventMonitorEnabled: boolean("event_monitor_enabled").notNull().default(false),
+  eventNotifyEnabled: boolean("event_notify_enabled").notNull().default(true),
+  eventAllocationPct: numeric("event_allocation_pct", { precision: 5, scale: 2 }).notNull().default("5"),
+  eventPreBufferMins: integer("event_pre_buffer_mins").notNull().default(15),
+  eventPostWindowMins: integer("event_post_window_mins").notNull().default(30),
   expoPushToken: text("expo_push_token"),
   ntfyTopic: text("ntfy_topic"),
   paused: boolean("paused").notNull().default(false),

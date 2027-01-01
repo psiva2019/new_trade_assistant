@@ -4,6 +4,7 @@ import { authenticate } from "../../middleware/auth";
 import { query } from "../../db/client";
 import { encrypt, decrypt, maskSecret } from "../../lib/encryption";
 import { sendExpoPush } from "../../lib/push";
+import { getActiveGuardEvent } from "../../agents/events/queries";
 
 const SettingsSchema = z.object({
   binanceApiKey: z.string().min(1).optional(),
@@ -43,6 +44,7 @@ async function buildAutoPickStatus(userId: string) {
        us.auto_pick_last_run_at,
        us.risk_max_open_positions,
        us.paused,
+       us.event_guard_enabled,
        us.binance_mode,
        (
          SELECT COUNT(*)::int
@@ -65,8 +67,15 @@ async function buildAutoPickStatus(userId: string) {
   const paused = Boolean(s.paused);
   const blockedByMaxPositions = openPositions >= maxOpenPositions;
 
+  const eventGuardEnabled = s.event_guard_enabled !== false;
+  let pausedByEventTitle: string | null = null;
+  if (autoPickEnabled && !paused && eventGuardEnabled) {
+    const activeEv = await getActiveGuardEvent(userId);
+    if (activeEv) pausedByEventTitle = activeEv.title;
+  }
+
   let nextRunAt: string | null = null;
-  if (autoPickEnabled && !paused && !blockedByMaxPositions) {
+  if (autoPickEnabled && !paused && !blockedByMaxPositions && !pausedByEventTitle) {
     if (autoPickLastRunAt) {
       const target = new Date(autoPickLastRunAt).getTime() + autoPickIntervalMins * 60_000;
       nextRunAt = new Date(Math.max(target, Date.now())).toISOString();
@@ -84,6 +93,7 @@ async function buildAutoPickStatus(userId: string) {
     maxOpenPositions,
     blockedByMaxPositions,
     paused,
+    pausedByEventTitle,
     binanceMode: s.binance_mode,
     nextRunAt,
   };

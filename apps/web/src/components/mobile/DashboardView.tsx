@@ -537,6 +537,13 @@ export function DashboardView({
                     <Clock className="w-3.5 h-3.5 shrink-0" />
                     <span>Paused — resume trading in Settings to schedule next run.</span>
                   </div>
+                ) : autoPickStatus.pausedByEventTitle ? (
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: palette.warning }}>
+                    <Clock className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">
+                      Auto-paused for event: <strong style={{ color: palette.text }}>{autoPickStatus.pausedByEventTitle}</strong>
+                    </span>
+                  </div>
                 ) : !autoPickStatus.autoPickEnabled ? (
                   <div className="flex items-center justify-between gap-2 text-[11px]" style={{ color: palette.textSubtle }}>
                     <span className="flex items-center gap-1.5">

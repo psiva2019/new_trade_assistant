@@ -27,6 +27,12 @@ export interface AgentContext {
   paused: boolean;
   autoPickEnabled: boolean;
   autoPickIntervalMins: number;
+  eventGuardEnabled: boolean;
+  eventMonitorEnabled: boolean;
+  eventNotifyEnabled: boolean;
+  eventAllocationPct: number;
+  eventPreBufferMins: number;
+  eventPostWindowMins: number;
   binance: BinanceClient;
   ai: AiConfig;
   risk: RiskConfig;
@@ -80,6 +86,12 @@ export async function loadAgentContext(userId: string): Promise<AgentContext> {
     paused: Boolean(s.paused),
     autoPickEnabled: Boolean(s.auto_pick_enabled),
     autoPickIntervalMins: Math.max(1, Math.floor(num(s.auto_pick_interval_mins, 10))),
+    eventGuardEnabled: s.event_guard_enabled !== false,
+    eventMonitorEnabled: Boolean(s.event_monitor_enabled),
+    eventNotifyEnabled: s.event_notify_enabled !== false,
+    eventAllocationPct: Math.min(5, Math.max(1, num(s.event_allocation_pct, 5))),
+    eventPreBufferMins: Math.max(0, Math.floor(num(s.event_pre_buffer_mins, 15))),
+    eventPostWindowMins: Math.max(5, Math.floor(num(s.event_post_window_mins, 30))),
     binance: new BinanceClient(apiKey, apiSecret, testnet, futuresApiKey, futuresApiSecret),
     ai: {
       baseUrl,

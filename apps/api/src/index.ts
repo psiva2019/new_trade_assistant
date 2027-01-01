@@ -7,6 +7,7 @@ import { settingsRoutes } from "./modules/settings/routes";
 import { binanceRoutes } from "./modules/binance/routes";
 import { agentRoutes } from "./modules/agents/routes";
 import { marketRoutes } from "./modules/market/routes";
+import { eventsRoutes } from "./modules/events/routes";
 import { redisHealth } from "./bull/queues";
 import { dbHealth } from "./db/client";
 
@@ -46,7 +47,7 @@ const start = async () => {
     .filter(Boolean);
   await app.register(fastifyCors, {
     origin: Array.from(new Set([...defaultOrigins, ...extraOrigins])),
-    methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowedHeaders: ["Authorization", "Content-Type"],
   });
   console.log("[boot] registering websocket...");
@@ -61,6 +62,8 @@ const start = async () => {
   agentRoutes(app, "/api");
   console.log("[boot] registering market routes...");
   marketRoutes(app, "/api");
+  console.log("[boot] registering events routes...");
+  eventsRoutes(app, "/api");
   console.log("[boot] listening on port", env.PORT);
   await app.listen({ port: parseInt(env.PORT), host: "0.0.0.0" });
   app.log.info(`API listening on port ${env.PORT}`);

@@ -147,9 +147,49 @@ export interface AutoPickStatus {
   maxOpenPositions?: number;
   blockedByMaxPositions?: boolean;
   paused?: boolean;
+  pausedByEventTitle?: string | null;
   binanceMode?: "SPOT" | "FUTURES" | "BOTH";
   nextRunAt?: string | null;
   error?: string;
+}
+
+export interface EventRunStatus {
+  status: string;
+  checksCount: number;
+  lastCheckAt: string | null;
+  lastNote: string | null;
+  selectedSymbol: string | null;
+  selectedMarket: string | null;
+  selectedSide: string | null;
+  tradeExecuted: boolean;
+}
+
+export interface MarketEvent {
+  id: string;
+  userId: string | null;
+  isGlobal: boolean;
+  title: string;
+  category: string;
+  impact: "HIGH" | "MEDIUM" | string;
+  source: "preset" | "manual" | "rss" | "binance" | string;
+  symbols: string[];
+  notes: string | null;
+  startAt: string;
+  preBufferMins: number;
+  postWindowMins: number;
+  enabled: boolean;
+  run: EventRunStatus | null;
+}
+
+export interface EventSettings {
+  eventGuardEnabled: boolean;
+  eventMonitorEnabled: boolean;
+  eventNotifyEnabled: boolean;
+  eventAllocationPct: number;
+  eventPreBufferMins: number;
+  eventPostWindowMins: number;
+  binanceMode?: string;
+  paused?: boolean;
 }
 
 export interface AgentPerformance {
@@ -217,12 +257,13 @@ export const MODEL_SUGGESTIONS = [
   "gemini-4-carbon",
 ];
 
-export const AGENT_FLOW_ORDER = ["scanner", "ta", "sentiment", "super", "execution"] as const;
+export const AGENT_FLOW_ORDER = ["scanner", "ta", "sentiment", "event", "super", "execution"] as const;
 
 export const AGENT_LABELS: Record<string, string> = {
   scanner: "Coin Analyser",
   ta: "TA",
   sentiment: "Sentiment",
+  event: "Event Monitor",
   super: "Super",
   execution: "Exec",
 };

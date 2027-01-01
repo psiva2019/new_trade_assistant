@@ -1,11 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { LayoutGrid, Loader2, Moon, Settings as SettingsIcon, Sparkles, Sun } from "lucide-react";
+import { CalendarClock, LayoutGrid, Loader2, Moon, Settings as SettingsIcon, Sparkles, Sun } from "lucide-react";
 import { apiGet, removeToken } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { useTheme } from "@/context/ThemeContext";
 import { DashboardView } from "@/components/mobile/DashboardView";
+import { EventsView } from "@/components/mobile/EventsView";
 import { AgentsView } from "@/components/mobile/AgentsView";
 import { SettingsView } from "@/components/mobile/SettingsView";
 import {
@@ -23,10 +24,11 @@ import {
   type Report,
 } from "@/components/mobile/types";
 
-type Tab = "dashboard" | "agents" | "settings";
+type Tab = "dashboard" | "events" | "agents" | "settings";
 
 const TABS: { key: Tab; label: string; icon: typeof LayoutGrid }[] = [
   { key: "dashboard", label: "Dashboard", icon: LayoutGrid },
+  { key: "events", label: "Events", icon: CalendarClock },
   { key: "agents", label: "Agents", icon: Sparkles },
   { key: "settings", label: "Settings", icon: SettingsIcon },
 ];
@@ -35,6 +37,7 @@ export default function DashboardPage() {
   const { user, loading: authLoading, signOut } = useAuth();
   const { theme, isDark, palette, toggleTheme } = useTheme();
   const [activeTab, setActiveTab] = useState<Tab>("dashboard");
+  const [hasActiveEvent, setHasActiveEvent] = useState(false);
   const [decisions, setDecisions] = useState<Decision[]>([]);
   const [positions, setPositions] = useState<Position[]>([]);
   const [reports, setReports] = useState<Report[]>([]);
@@ -86,6 +89,7 @@ export default function DashboardPage() {
       setBalances(b as BinanceBalances);
       setLivePnl(pnlRes as BinancePnl);
       setAutoPickStatus(ap as AutoPickStatus);
+      setHasActiveEvent(Boolean((ap as AutoPickStatus)?.pausedByEventTitle));
       setError(null);
     } catch (err: any) {
       if (!silent) setError(err?.message ?? "Failed to load dashboard");
@@ -250,6 +254,14 @@ export default function DashboardPage() {
             />
           )}
 
+          {activeTab === "events" && (
+            <EventsView
+              palette={palette}
+              onActiveChange={(active) => setHasActiveEvent(active)}
+              onRefreshDashboard={() => void load({ silent: true })}
+            />
+          )}
+
           {activeTab === "agents" && (
             <AgentsView
               palette={palette}
@@ -271,13 +283,13 @@ export default function DashboardPage() {
           )}
         </main>
 
-        {/* Bottom Tab Bar (matches apps/mobile/App.tsx) */}
+        {/* Bottom Tab Bar (4 tabs: Dashboard / Events / Agents / Settings) */}
         <nav
           aria-label="Primary navigation"
           className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[540px] z-30 border-t pb-[env(safe-area-inset-bottom)]"
           style={{ backgroundColor: palette.tabBg, borderColor: palette.border }}
         >
-          <div className="grid grid-cols-3 pt-2 pb-1.5">
+          <div className="grid grid-cols-4 pt-2 pb-1.5">
             {TABS.map((t) => {
               const Icon = t.icon;
               const active = activeTab === t.key;
@@ -289,11 +301,19 @@ export default function DashboardPage() {
                     setActiveTab(t.key);
                     window.scrollTo({ top: 0, behavior: "smooth" });
                   }}
-                  className="flex flex-col items-center justify-center gap-0.5 py-0.5 transition active:scale-95"
+                  className="relative flex flex-col items-center justify-center gap-0.5 py-0.5 transition active:scale-95"
                   style={{ color: active ? palette.primary : palette.textSubtle }}
                 >
-                  <Icon className="w-[18px] h-[18px]" strokeWidth={active ? 2.4 : 1.9} />
-                  <span className={`text-[11px] ${active ? "font-extrabold" : "font-medium"}`}>
+                  <div className="relative">
+                    <Icon className="w-[18px] h-[18px]" strokeWidth={active ? 2.4 : 1.9} />
+                    {t.key === "events" && hasActiveEvent && (
+                      <span
+                        className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full animate-pulse"
+                        style={{ backgroundColor: palette.warning }}
+                      />
+                    )}
+                  </div>
+                  <span className={`text-[10px] ${active ? "font-extrabold" : "font-medium"}`}>
                     {t.label}
                   </span>
                 </button>

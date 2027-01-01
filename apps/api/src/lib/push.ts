@@ -7,6 +7,9 @@ export type NotificationEventType =
   | "SL_HIT"
   | "SL_TP_FAILED"
   | "AUTO_RUN"
+  | "EVENT_WINDOW"
+  | "EVENT_ENTRY"
+  | "EVENT_SKIPPED"
   | "TEST";
 
 export interface PushPayload {
@@ -66,16 +69,25 @@ export async function sendExpoPush(userId: string, payload: PushPayload): Promis
 
   let expoToken = String(process.env.EXPO_PUSH_TOKEN || "").trim();
   let ntfyTopic = String(process.env.NTFY_TOPIC || "").trim();
+  let eventNotifyEnabled = true;
 
   try {
     const rows = (await query(
-      "SELECT expo_push_token, ntfy_topic FROM user_settings WHERE user_id = $1",
+      "SELECT expo_push_token, ntfy_topic, event_notify_enabled FROM user_settings WHERE user_id = $1",
       [userId]
     )) as any[];
     if (rows[0]?.expo_push_token) expoToken = String(rows[0].expo_push_token).trim();
     if (rows[0]?.ntfy_topic) ntfyTopic = String(rows[0].ntfy_topic).trim();
+    if (rows[0]?.event_notify_enabled === false) eventNotifyEnabled = false;
   } catch (err: any) {
     console.warn(`[notify] failed to read push prefs: ${err?.message ?? err}`);
+  }
+
+  if (
+    !eventNotifyEnabled &&
+    (eventType === "EVENT_WINDOW" || eventType === "EVENT_ENTRY" || eventType === "EVENT_SKIPPED")
+  ) {
+    return result;
   }
 
   const tasks: Promise<void>[] = [];
@@ -111,15 +123,21 @@ export async function sendExpoPush(userId: string, payload: PushPayload): Promis
     const priority =
       eventType === "SL_TP_FAILED"
         ? 5
-        : eventType === "SL_HIT" || eventType === "TP_HIT"
+        : eventType === "SL_HIT" || eventType === "TP_HIT" || eventType === "EVENT_ENTRY"
           ? 4
-          : 3;
+          : eventType === "EVENT_WINDOW"
+            ? 3
+            : 3;
     const tags = [
       eventType === "TP_HIT"
         ? "chart_with_upwards_trend"
         : eventType === "SL_HIT" || eventType === "SL_TP_FAILED"
           ? "warning"
-          : "robot",
+          : eventType === "EVENT_WINDOW"
+            ? "loudspeaker"
+            : eventType === "EVENT_ENTRY"
+              ? "zap"
+              : "robot",
     ];
     tasks.push(
       fetch(ntfyTarget.baseUrl, {

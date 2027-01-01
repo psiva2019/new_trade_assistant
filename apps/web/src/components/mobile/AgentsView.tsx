@@ -25,7 +25,8 @@ const FLOW_NODES = [
   { key: "scanner", title: "Coin Analyser", badge: "AUTO ONLY", desc: "Picks best liquid USDT pair from Binance 24h tickers" },
   { key: "ta", title: "TA Agent", badge: "LLM", desc: "RSI(14), MACD, Bollinger(20,2), EMA20/50, S/R zones & ATR(14)" },
   { key: "sentiment", title: "Sentiment Agent", badge: "LLM", desc: "Fear & Greed Index + Google News RSS headlines" },
-  { key: "super", title: "Super Agent", badge: "LLM", desc: "Synthesizes TA + Sentiment · enforces confidence ≥ 0.60" },
+  { key: "event", title: "Event Monitor", badge: "EVENT", desc: "20s post-news breakout check · 5% cap · max 1/event · controlled by Super" },
+  { key: "super", title: "Super Agent", badge: "LLM", desc: "Synthesizes TA + Sentiment & approves/blocks Event Monitor proposals" },
   { key: "execution", title: "Execution Agent", badge: "NON-LLM", desc: "ISOLATED margin, S/R limit entries, SL/TP & risk gates" },
 ];
 

@@ -13,6 +13,7 @@ let sentimentQueue: Queue | null = null;
 let executionQueue: Queue | null = null;
 let reporterQueue: Queue | null = null;
 let scannerQueue: Queue | null = null;
+let eventMonitorQueue: Queue | null = null;
 
 function getHealthConnection() {
   if (!healthConn) {
@@ -49,6 +50,7 @@ export function getQueues() {
     executionQueue = new Queue("execution-agent", { connection });
     reporterQueue = new Queue("reporter-agent", { connection });
     scannerQueue = new Queue("scanner-agent", { connection });
+    eventMonitorQueue = new Queue("event-monitor", { connection });
   }
   return {
     superQueue: superQueue!,
@@ -57,6 +59,7 @@ export function getQueues() {
     executionQueue: executionQueue!,
     reporterQueue: reporterQueue!,
     scannerQueue: scannerQueue!,
+    eventMonitorQueue: eventMonitorQueue!,
   };
 }
 
@@ -165,14 +168,14 @@ export async function closeBullMQ() {
     // ignore
   }
   flowProducer = null;
-  for (const q of [superQueue, taQueue, sentimentQueue, executionQueue, reporterQueue, scannerQueue]) {
+  for (const q of [superQueue, taQueue, sentimentQueue, executionQueue, reporterQueue, scannerQueue, eventMonitorQueue]) {
     try {
       await q?.close();
     } catch {
       // ignore
     }
   }
-  superQueue = taQueue = sentimentQueue = executionQueue = reporterQueue = scannerQueue = null;
+  superQueue = taQueue = sentimentQueue = executionQueue = reporterQueue = scannerQueue = eventMonitorQueue = null;
   try {
     if (healthConn) {
       await healthConn.quit();
