@@ -139,7 +139,7 @@ export function SettingsView({
               <span>Pause Trading (Kill-Switch)</span>
               <InfoTip
                 title="Pause Trading (Kill-Switch)"
-                description="Immediately stops all new Manual, Auto Pick, and Scheduler entries. Already-open Spot OCO and Futures SL/TP orders stay active on Binance."
+                description="Stops all new Manual, Auto Pick, and Scheduler entries. Can be toggled manually or turned ON automatically if Drawdown Kill % triggers. Already-open SL/TP orders stay active on Binance."
                 palette={palette}
               />
             </div>
@@ -325,7 +325,7 @@ export function SettingsView({
           </h2>
           <InfoTip
             title="Risk Rules"
-            description="Controls position sizing, leverage caps, concurrent trades, and S/R-bounded Stop Loss / Take Profit distances."
+            description="Controls position sizing, leverage caps, concurrent trades, daily drawdown auto-stop, and S/R-bounded Limit/SL/TP prices. All new entries strictly use S/R-checked LIMIT orders (never MARKET entries)."
             palette={palette}
           />
         </div>
@@ -356,7 +356,7 @@ export function SettingsView({
           />
           <Field
             label="Drawdown Kill %"
-            info="Daily loss circuit-breaker threshold (% of account equity). Note: currently saved as your target limit; only the manual Kill-Switch and Event Guard pause trades automatically."
+            info="Automatic daily loss circuit-breaker (% of Spot + Futures USDT balance). When 24h non-excluded realized + open unrealized loss reaches this %, the bot automatically turns ON Pause Trading, blocks new entries, and sends a push alert (set 0 to disable)."
             type="number"
             value={String(settings.riskDailyDrawdownKillPct ?? 5)}
             onChange={(v) => setSettings({ ...settings, riskDailyDrawdownKillPct: v })}

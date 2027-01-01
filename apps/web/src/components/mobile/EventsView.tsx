@@ -250,7 +250,7 @@ export function EventsView({ palette, onActiveChange, onRefreshDashboard }: Prop
         <ToggleRow
           title="Event Monitor Agent"
           desc="Watches 20s post-news breakouts, Supervisor approves"
-          info="Polls Binance every ~20s after an eligible event starts (excluding RSS news). Requires >= 0.8% 3m move + >= 1.5x volume spike, Supervisor AI approval, 5% max balance, max 1 trade per event, and 2x ISOLATED Futures cap."
+          info="Polls Binance every ~20s after an eligible event starts (excluding RSS news). Requires >= 0.8% 3m move + >= 1.5x volume spike, Supervisor AI approval, S/R-checked LIMIT entry (no MARKET entries), 5% max balance, max 1 trade per event, and 2x ISOLATED Futures cap."
           checked={settings.eventMonitorEnabled}
           disabled={savingSettings}
           onChange={(v) => void updateSettings({ eventMonitorEnabled: v })}

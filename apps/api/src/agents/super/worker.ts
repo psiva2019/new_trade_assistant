@@ -147,11 +147,11 @@ async function runSuper(job: Job<SuperJobData>): Promise<SuperResult> {
 
     const cappedAlloc = Math.min(5, Math.max(1, Number(eventProposal.allocationPct || 5)));
     const prompt = [
-      `Supervisor final risk approval for EVENT MARKET trade.`,
+      `Supervisor final risk approval for EVENT S/R LIMIT trade.`,
       `Event: "${eventProposal.eventTitle}" (${eventProposal.category})`,
       `Proposed by Event Monitor Agent: ${eventProposal.side} ${symbol} on ${eventProposal.market}${eventProposal.market === "FUTURES" ? " (ISOLATED, max 2x)" : ""}`,
       `Momentum: 3m move=${eventProposal.movePct}%, volume spike=${eventProposal.volumeRatio}x`,
-      `Risk plan: allocation=${cappedAlloc}% (hard cap 5%), SL=${eventProposal.slPct}%, TP=${eventProposal.tpPct}%, max 1 trade per event`,
+      `Risk plan: S/R-checked LIMIT entry, allocation=${cappedAlloc}% (hard cap 5%), SL=${eventProposal.slPct}%, TP=${eventProposal.tpPct}%, max 1 trade per event`,
       `Event Monitor confidence=${eventProposal.confidence.toFixed(2)}, reasoning=${eventProposal.reasoning}`,
       eventProposal.headlines?.length
         ? `Headlines: ${eventProposal.headlines.join(" | ")}`
@@ -192,7 +192,7 @@ async function runSuper(job: Job<SuperJobData>): Promise<SuperResult> {
         traceId,
         binanceMode: eventProposal.market,
         source: "event",
-        orderType: "MARKET",
+        orderType: "LIMIT",
         allocationPct: cappedAlloc,
         maxLeverageOverride: 2,
         slPctOverride: eventProposal.slPct,

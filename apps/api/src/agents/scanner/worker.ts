@@ -4,6 +4,7 @@ import { loadAgentContext } from "../context";
 import { aiPickCoin, CoinPick } from "../ai";
 import { enqueueAnalysis, getWorkerConnection } from "../../bull/queues";
 import { getRecentSlLessons, hasRecentSymbolSlCooldown } from "../learnings";
+import { checkAndEnforceDrawdownKill } from "../drawdown";
 
 interface ScannerJobData {
   userId: string;
@@ -95,6 +96,15 @@ async function runScanner(job: Job<ScannerJobData>) {
       [userId, runId, "Kill-switch active (trading paused) — skipped auto coin selection"]
     );
     return { agent: "scanner", skipped: true, reason: "paused" };
+  }
+
+  const drawdown = await checkAndEnforceDrawdownKill(userId, ctx);
+  if (drawdown.triggered) {
+    await query(
+      "INSERT INTO decision_traces (user_id, run_id, symbol, side, agent, confidence, reasoning) VALUES ($1, $2, 'MARKET', 'HOLD', 'scanner', 0, $3)",
+      [userId, runId, `${drawdown.reason} — auto-paused trading`]
+    );
+    return { agent: "scanner", skipped: true, reason: "drawdown-kill" };
   }
 
   const openRows = (await query(

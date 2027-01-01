@@ -334,7 +334,7 @@ export function DashboardView({
             </h2>
             <InfoTip
               title="Run Agent Analysis"
-              description="▶ Analyze runs TA + Sentiment + Super agents on your selected coin. ✦ Auto Pick runs the Coin Analyser first to pick the strongest liquid USDT pair automatically (skipping coins in open positions or 12h post-SL cooldown)."
+              description="▶ Analyze runs TA + Sentiment + Super agents on your selected coin. ✦ Auto Pick runs the Coin Analyser first to pick the strongest liquid USDT pair automatically (skipping coins in open positions or 12h post-SL cooldown). Every new entry checks 1h Support/Resistance and places a LIMIT order (never MARKET)."
               palette={palette}
               size="md"
             />
@@ -517,7 +517,7 @@ export function DashboardView({
               </span>
               <InfoTip
                 title="Auto-Pick Schedule"
-                description="Automatically picks a top USDT pair and runs the full agent pipeline at your chosen interval. Pauses automatically when Max Open Positions is reached or during HIGH-impact Market Events."
+                description="Automatically picks a top USDT pair and runs the full agent pipeline at your chosen interval. Pauses automatically when Max Open Positions is full, during HIGH-impact Market Events, or if Drawdown Kill % triggers."
                 palette={palette}
               />
             </div>

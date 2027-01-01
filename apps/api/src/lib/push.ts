@@ -6,6 +6,7 @@ export type NotificationEventType =
   | "TP_HIT"
   | "SL_HIT"
   | "SL_TP_FAILED"
+  | "DRAWDOWN_KILL"
   | "AUTO_RUN"
   | "EVENT_WINDOW"
   | "EVENT_ENTRY"

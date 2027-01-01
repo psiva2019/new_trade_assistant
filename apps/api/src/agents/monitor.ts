@@ -2,6 +2,7 @@ import { query } from "../db/client";
 import { loadAgentContext } from "./context";
 import { sendExpoPush } from "../lib/push";
 import { placeSpotProtection, placeFuturesProtection } from "./protection";
+import { checkAndEnforceDrawdownKill } from "./drawdown";
 
 const PENDING_TTL_MS = 4 * 60 * 60 * 1000; // Auto-cancel unfilled LIMIT entries after 4 hours
 const REPAIR_COOLDOWN_MS = 5 * 60 * 1000; // Retry missing SL/TP protection at most every 5 minutes
@@ -493,6 +494,9 @@ export async function monitorPositionsForUser(
       } catch (err: any) {
         console.warn(`[monitor] failed checking ${market} ${pos.status} ${symbol}: ${err?.message ?? err}`);
       }
+  }
+  if (result.closed > 0) {
+    await checkAndEnforceDrawdownKill(userId, ctx);
   }
   return result;
 }

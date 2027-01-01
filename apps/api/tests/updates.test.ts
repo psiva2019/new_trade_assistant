@@ -12,6 +12,7 @@ import {
   isMonitorLifecycleDecision,
   isRunForClosedTrade,
 } from "../../web/src/components/mobile/types";
+import { evaluateDailyDrawdown } from "../src/agents/drawdown-core";
 
 test("SL loss learning helpers enforce 12h cooldown and format targeted cautions", () => {
   const now = Date.parse("2027-01-01T12:00:00Z");
@@ -209,4 +210,36 @@ test("Frontend decision helpers drop monitor lifecycle spam, categorize runs, an
 
   assert.equal(isRunForClosedTrade(byKey.get("run:run-auto-1")!, positions), true);
   assert.equal(isRunForClosedTrade(byKey.get("run:run-man-1")!, positions), false);
+});
+
+test("evaluateDailyDrawdown triggers when 24h loss reaches Drawdown Kill % and respects disabled/safe states", () => {
+  const safe = evaluateDailyDrawdown({
+    killPct: 5,
+    walletBalanceUsdt: 1000,
+    realized24hUsdt: -30,
+    unrealizedPnlUsdt: -10,
+  });
+  assert.equal(safe.triggered, false);
+  assert.equal(safe.loss24hUsdt, 40);
+  assert.equal(safe.drawdownPct, 4);
+
+  const hit = evaluateDailyDrawdown({
+    killPct: 5,
+    walletBalanceUsdt: 1000,
+    realized24hUsdt: -35,
+    unrealizedPnlUsdt: -15,
+  });
+  assert.equal(hit.triggered, true);
+  assert.equal(hit.loss24hUsdt, 50);
+  assert.equal(hit.drawdownPct, 5);
+  assert.match(hit.reason ?? "", /Drawdown Kill limit/);
+
+  const disabled = evaluateDailyDrawdown({
+    killPct: 0,
+    walletBalanceUsdt: 1000,
+    realized24hUsdt: -500,
+    unrealizedPnlUsdt: 0,
+  });
+  assert.equal(disabled.enabled, false);
+  assert.equal(disabled.triggered, false);
 });
