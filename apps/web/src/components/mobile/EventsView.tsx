@@ -5,6 +5,7 @@ import { CalendarClock, Loader2, Plus, RefreshCw, ShieldAlert, Trash2, X, Zap } 
 import type { Palette } from "@/lib/theme";
 import { apiDelete, apiGet, apiPatch, apiPost } from "@/lib/api";
 import type { EventSettings, MarketEvent } from "./types";
+import { InfoTip } from "./InfoTip";
 
 interface Props {
   palette: Palette;
@@ -210,9 +211,17 @@ export function EventsView({ palette, onActiveChange, onRefreshDashboard }: Prop
       >
         <div className="flex items-center justify-between gap-2">
           <div>
-            <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
-              Market Events
-            </h2>
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
+                Market Events
+              </h2>
+              <InfoTip
+                title="Market Events"
+                description="Tracks major crypto & macro catalysts (FOMC, CPI, NFP, Binance listings/delistings, and your custom events) so the bot auto-pauses risky regular entries and optionally watches post-news breakouts."
+                palette={palette}
+                size="md"
+              />
+            </div>
             <p className="text-[11px]" style={{ color: palette.textSubtle }}>
               Auto-pause &amp; conservative post-news Event Monitor
             </p>
@@ -230,6 +239,7 @@ export function EventsView({ palette, onActiveChange, onRefreshDashboard }: Prop
         <ToggleRow
           title="Auto-Pause Normal Auto-Pick"
           desc="Pauses regular 10m cycles during HIGH-impact windows"
+          info="Temporarily halts standard Auto Pick runs during high-volatility pre/post event buffers so the bot does not open risky entries right before announcements."
           checked={settings.eventGuardEnabled}
           disabled={savingSettings}
           onChange={(v) => void updateSettings({ eventGuardEnabled: v })}
@@ -240,6 +250,7 @@ export function EventsView({ palette, onActiveChange, onRefreshDashboard }: Prop
         <ToggleRow
           title="Event Monitor Agent"
           desc="Watches 20s post-news breakouts, Supervisor approves"
+          info="Polls Binance every ~20s after an eligible event starts (excluding RSS news). Requires >= 0.8% 3m move + >= 1.5x volume spike, Supervisor AI approval, 5% max balance, max 1 trade per event, and 2x ISOLATED Futures cap."
           checked={settings.eventMonitorEnabled}
           disabled={savingSettings}
           onChange={(v) => void updateSettings({ eventMonitorEnabled: v })}
@@ -250,6 +261,7 @@ export function EventsView({ palette, onActiveChange, onRefreshDashboard }: Prop
         <ToggleRow
           title="Event Notifications (ntfy)"
           desc="Alerts on pause window, Supervisor block, & entries"
+          info="Sends push alerts when an event pause starts/ends, when Supervisor blocks an event proposal, or when an Event Monitor trade executes."
           checked={settings.eventNotifyEnabled}
           disabled={savingSettings}
           onChange={(v) => void updateSettings({ eventNotifyEnabled: v })}
@@ -261,10 +273,17 @@ export function EventsView({ palette, onActiveChange, onRefreshDashboard }: Prop
           className="rounded-xl border px-3 py-2 flex items-center justify-between gap-2 text-[11px]"
           style={{ backgroundColor: palette.inputBg, borderColor: palette.border }}
         >
-          <span style={{ color: palette.textMuted }}>
-            Safety cap: <strong style={{ color: palette.text }}>{settings.eventAllocationPct}% max</strong> ·{" "}
-            <strong style={{ color: palette.text }}>1 trade</strong> · Futures{" "}
-            <strong style={{ color: palette.text }}>2x ISOLATED</strong>
+          <span className="flex items-center gap-1.5 flex-wrap" style={{ color: palette.textMuted }}>
+            <span>
+              Safety cap: <strong style={{ color: palette.text }}>{settings.eventAllocationPct}% max</strong> ·{" "}
+              <strong style={{ color: palette.text }}>1 trade</strong> · Futures{" "}
+              <strong style={{ color: palette.text }}>2x ISOLATED</strong>
+            </span>
+            <InfoTip
+              title="Event Allocation Safety Cap"
+              description="Hard cap on how much of your available USDT balance the Event Monitor can risk on its single allowed trade per event (1% to 5% max, no min-notional bump)."
+              palette={palette}
+            />
           </span>
           <select
             value={String(Math.min(5, Math.max(1, Math.round(settings.eventAllocationPct))))}
@@ -659,6 +678,7 @@ export function EventsView({ palette, onActiveChange, onRefreshDashboard }: Prop
 function ToggleRow({
   title,
   desc,
+  info,
   checked,
   disabled,
   onChange,
@@ -667,6 +687,7 @@ function ToggleRow({
 }: {
   title: string;
   desc: string;
+  info?: string;
   checked: boolean;
   disabled?: boolean;
   onChange: (v: boolean) => void;
@@ -676,8 +697,9 @@ function ToggleRow({
   return (
     <div className="flex items-center justify-between gap-3">
       <div className="min-w-0">
-        <div className="text-[13px] font-bold" style={{ color: palette.text }}>
-          {title}
+        <div className="flex items-center gap-1.5 text-[13px] font-bold" style={{ color: palette.text }}>
+          <span>{title}</span>
+          {info && <InfoTip title={title} description={info} palette={palette} />}
         </div>
         <div className="text-[10px] leading-snug" style={{ color: palette.textSubtle }}>
           {desc}

@@ -12,6 +12,7 @@ import { apiPatch, apiPost } from "@/lib/api";
 import type { Palette } from "@/lib/theme";
 import { PositionChart } from "@/components/PositionChart";
 import { type BinancePnl, fmtPrice, type Position } from "./types";
+import { InfoTip } from "./InfoTip";
 
 interface Props {
   palette: Palette;
@@ -163,9 +164,17 @@ export function HistoryView({
       >
         <div className="flex items-start justify-between gap-2">
           <div>
-            <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
-              Trade History
-            </h2>
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
+                Trade History
+              </h2>
+              <InfoTip
+                title="Trade History"
+                description="Displays all closed and canceled Futures positions and Spot trades separately from active trades. Use 'Exclude / Include in PnL' on any closed trade or 'Reset PnL' above to control what counts toward Dashboard Final Net PnL."
+                palette={palette}
+                size="md"
+              />
+            </div>
             <p className="text-[11px] mt-0.5 leading-snug" style={{ color: palette.textSubtle }}>
               Closed &amp; canceled Futures positions and Spot trades separated from active trades.
             </p>
@@ -289,8 +298,13 @@ export function HistoryView({
             className="rounded-xl border p-2.5 min-w-0"
             style={{ backgroundColor: palette.surfaceAlt, borderColor: palette.border }}
           >
-            <div className="text-[9px] font-bold uppercase" style={{ color: palette.textSubtle }}>
-              Net (Included)
+            <div className="flex items-center gap-1 text-[9px] font-bold uppercase" style={{ color: palette.textSubtle }}>
+              <span className="truncate">Net (Included)</span>
+              <InfoTip
+                title="Net (Included)"
+                description="Sum of closed PnL for the filtered trades that are NOT excluded from PnL. Pre-existing SL losses are excluded automatically so they do not pull down your active performance, while staying visible here for review."
+                palette={palette}
+              />
             </div>
             <div
               className="text-[14px] font-extrabold font-mono mt-0.5 truncate"

@@ -14,6 +14,7 @@ import {
   isOrderTakenRun,
   type RunCategory,
 } from "./types";
+import { InfoTip } from "./InfoTip";
 
 interface Props {
   palette: Palette;
@@ -70,8 +71,13 @@ export function AgentsView({
           className="rounded-[14px] border p-3 min-w-0"
           style={{ backgroundColor: palette.surface, borderColor: palette.border }}
         >
-          <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
-            Total Tokens
+          <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
+            <span className="truncate">Total Tokens</span>
+            <InfoTip
+              title="Total Tokens"
+              description="Combined LLM input, output, and reasoning tokens used across Coin Analyser, TA, Sentiment, Event Monitor, and Super agents."
+              palette={palette}
+            />
           </div>
           <div className="text-[20px] font-extrabold mt-1 truncate" style={{ color: palette.text }}>
             {fmtTokens(totals.totalTokens)}
@@ -85,8 +91,13 @@ export function AgentsView({
           className="rounded-[14px] border p-3 min-w-0"
           style={{ backgroundColor: palette.surface, borderColor: palette.border }}
         >
-          <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
-            Est. Total Cost
+          <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
+            <span className="truncate">Est. Total Cost</span>
+            <InfoTip
+              title="Estimated Total Cost"
+              description="Approximate USD API spend calculated from model token usage across all recorded agent calls."
+              palette={palette}
+            />
           </div>
           <div className="text-[20px] font-extrabold mt-1 truncate" style={{ color: palette.success }}>
             {fmtCost(totals.totalCostUsd)}
@@ -100,8 +111,13 @@ export function AgentsView({
           className="rounded-[14px] border p-3 min-w-0"
           style={{ backgroundColor: palette.surface, borderColor: palette.border }}
         >
-          <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
-            Analysis Runs
+          <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
+            <span className="truncate">Analysis Runs</span>
+            <InfoTip
+              title="Analysis Runs"
+              description="Total multi-agent decision pipelines executed across Auto Pick, Manual Analyze, and Event Monitor."
+              palette={palette}
+            />
           </div>
           <div className="text-[20px] font-extrabold mt-1" style={{ color: palette.text }}>
             {decisionRuns.length}
@@ -117,8 +133,13 @@ export function AgentsView({
           className="rounded-[14px] border p-3 min-w-0"
           style={{ backgroundColor: palette.surface, borderColor: palette.border }}
         >
-          <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
-            Agent Calls
+          <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
+            <span className="truncate">Agent Calls</span>
+            <InfoTip
+              title="Agent Calls"
+              description="Individual agent invocations recorded (TA, Sentiment, Coin Analyser, Event Monitor, Super, and Execution)."
+              palette={palette}
+            />
           </div>
           <div className="text-[20px] font-extrabold mt-1" style={{ color: palette.text }}>
             {agentPerf?.timeline?.length ?? 0}
@@ -136,9 +157,17 @@ export function AgentsView({
       >
         <div className="flex items-start justify-between gap-2">
           <div>
-            <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
-              Prompt, Token &amp; Cost Inspector
-            </h2>
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
+                Prompt, Token &amp; Cost Inspector
+              </h2>
+              <InfoTip
+                title="Prompt, Token & Cost Inspector"
+                description="Inspect full prompts sent to the AI, reasoning, model latency, and token cost per decision run. Filter by Orders Taken vs HOLD/Skip, Category (Auto Pick / Manual / Event), or Coin."
+                palette={palette}
+                size="md"
+              />
+            </div>
             <p className="text-[11px] mt-0.5 leading-snug" style={{ color: palette.textSubtle }}>
               Filter by status, category, or coin to inspect prompts and token spend.
             </p>

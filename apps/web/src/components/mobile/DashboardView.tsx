@@ -5,6 +5,7 @@ import { CandlestickChart, ChevronDown, ChevronUp, Clock, Loader2, RefreshCw, Se
 import type { Palette } from "@/lib/theme";
 import { apiDelete, apiGet, apiPatch, apiPost } from "@/lib/api";
 import { PositionChart } from "@/components/PositionChart";
+import { InfoTip } from "./InfoTip";
 import {
   AGENT_LABELS,
   type ActiveRun,
@@ -327,9 +328,17 @@ export function DashboardView({
         style={{ backgroundColor: palette.surface, borderColor: palette.border }}
       >
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
-            Run Agent Analysis
-          </h2>
+          <div className="flex items-center gap-1.5">
+            <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
+              Run Agent Analysis
+            </h2>
+            <InfoTip
+              title="Run Agent Analysis"
+              description="▶ Analyze runs TA + Sentiment + Super agents on your selected coin. ✦ Auto Pick runs the Coin Analyser first to pick the strongest liquid USDT pair automatically (skipping coins in open positions or 12h post-SL cooldown)."
+              palette={palette}
+              size="md"
+            />
+          </div>
           <span className="text-[11px] shrink-0" style={{ color: palette.textSubtle }}>
             {symbols.length} USDT {symbolsLive ? "live" : "default"}
           </span>
@@ -351,8 +360,16 @@ export function DashboardView({
           </button>
 
           <div className="min-w-0">
-            <div className="text-[9px] font-bold uppercase tracking-wider mb-1" style={{ color: palette.textSubtle }}>
-              Mode
+            <div className="flex items-center gap-1 text-[9px] font-bold uppercase tracking-wider mb-1" style={{ color: palette.textSubtle }}>
+              <span>Mode</span>
+              <InfoTip
+                title="Trading Mode Override"
+                description="Def uses your Settings default.
+• SPOT: BUY → Spot LONG, SELL → close Spot.
+• FUT: BUY → Futures ISOLATED LONG, SELL → SHORT.
+• BOTH: BUY → Spot LONG, SELL → Futures ISOLATED SHORT (only 1 order per trade)."
+                palette={palette}
+              />
             </div>
             <div
               className="grid grid-cols-4 rounded-[10px] border p-[2px] gap-[2px]"
@@ -494,9 +511,16 @@ export function DashboardView({
         {/* Auto-Pick Scheduler Strip */}
         <div className="border-t pt-2.5 space-y-2" style={{ borderColor: palette.border }}>
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[12px] font-bold" style={{ color: palette.text }}>
-              Auto-Pick Schedule
-            </span>
+            <div className="flex items-center gap-1.5">
+              <span className="text-[12px] font-bold" style={{ color: palette.text }}>
+                Auto-Pick Schedule
+              </span>
+              <InfoTip
+                title="Auto-Pick Schedule"
+                description="Automatically picks a top USDT pair and runs the full agent pipeline at your chosen interval. Pauses automatically when Max Open Positions is reached or during HIGH-impact Market Events."
+                palette={palette}
+              />
+            </div>
             {autoPickStatus?.ok ? (
               autoPickStatus.paused ? (
                 <span className="text-[11px] font-bold" style={{ color: palette.danger }}>
@@ -661,8 +685,13 @@ export function DashboardView({
           className="rounded-[14px] border p-3 min-w-0"
           style={{ backgroundColor: palette.surface, borderColor: palette.border }}
         >
-          <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
-            Active Positions
+          <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
+            <span className="truncate">Active Positions</span>
+            <InfoTip
+              title="Active Positions"
+              description="Combined open positions and unfilled pending Limit orders across Spot and Futures."
+              palette={palette}
+            />
           </div>
           <div className="text-[20px] font-extrabold mt-1" style={{ color: palette.text }}>
             {activePositions.length}
@@ -677,8 +706,13 @@ export function DashboardView({
           className="rounded-[14px] border p-3 min-w-0"
           style={{ backgroundColor: palette.surface, borderColor: palette.border }}
         >
-          <div className="text-[10px] font-bold uppercase tracking-wider truncate" style={{ color: palette.textSubtle }}>
-            {livePnl?.ok ? "Net PnL (Binance)" : "Net PnL"}
+          <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
+            <span className="truncate">{livePnl?.ok ? "Net PnL (Binance)" : "Net PnL"}</span>
+            <InfoTip
+              title="Net PnL (30d + Live uPnL)"
+              description="Combines live unrealized PnL of open positions plus 30-day realized Binance PnL (excluding trades marked 'Exclude from PnL' or prior to your Reset PnL baseline)."
+              palette={palette}
+            />
           </div>
           <div
             className="text-[20px] font-extrabold mt-1 font-mono truncate"
@@ -703,8 +737,13 @@ export function DashboardView({
           className="rounded-[14px] border p-3 min-w-0"
           style={{ backgroundColor: palette.surface, borderColor: palette.border }}
         >
-          <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
-            Decisions
+          <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
+            <span className="truncate">Decisions</span>
+            <InfoTip
+              title="Agent Decisions"
+              description="Total recent decision traces recorded across your analyses. Inspect HOLD/skipped runs and full prompts in the Agents tab."
+              palette={palette}
+            />
           </div>
           <div className="text-[20px] font-extrabold mt-1" style={{ color: palette.text }}>
             {decisions.length}
@@ -715,8 +754,13 @@ export function DashboardView({
           className="rounded-[14px] border p-3 min-w-0"
           style={{ backgroundColor: palette.surface, borderColor: palette.border }}
         >
-          <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
-            Total Avail.
+          <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
+            <span className="truncate">Total Avail.</span>
+            <InfoTip
+              title="Total Available USDT"
+              description="Combined free/available USDT across Spot and Futures wallets ready for new Limit/Market entries."
+              palette={palette}
+            />
           </div>
           <div className="text-[20px] font-extrabold mt-1 font-mono truncate" style={{ color: palette.text }}>
             {balances?.totalAvailable != null ? balances.totalAvailable.toFixed(2) : "—"}
@@ -731,9 +775,17 @@ export function DashboardView({
       >
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
-              Binance Balance (USDT)
-            </h2>
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
+                Binance Balance (USDT)
+              </h2>
+              <InfoTip
+                title="Binance Balance & PnL Breakdown"
+                description="Live Spot + USD-M Futures wallet balances, open unrealized PnL (uPnL), 7d/30d realized PnL, and fees/funding."
+                palette={palette}
+                size="md"
+              />
+            </div>
             {balances?.binanceMode && (
               <div className="text-[11px]" style={{ color: palette.textSubtle }}>
                 {balances.binanceMode} · {balances.testnet ? "Testnet" : "Mainnet"}
@@ -892,6 +944,12 @@ export function DashboardView({
             <h2 className="text-[16px] font-extrabold truncate" style={{ color: palette.text }}>
               Recent Decisions
             </h2>
+            <InfoTip
+              title="Recent Decisions"
+              description="Shows in-flight agent pipelines and executed active trades. Tap any step pill (Coin Analyser, TA, Sentiment, Super, Exec) to inspect reasoning & prompts. Closed trades move to History."
+              palette={palette}
+              size="md"
+            />
             {hasRunningRuns ? (
               <span
                 className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold shrink-0"
@@ -1070,9 +1128,17 @@ export function DashboardView({
       >
         <div className="flex items-center justify-between gap-2">
           <div>
-            <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
-              Active Positions
-            </h2>
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
+                Active Positions
+              </h2>
+              <InfoTip
+                title="Active Positions & Check Status"
+                description="Live open Spot/Futures trades and pending Limit orders waiting to fill. Tap 'Check Status' anytime to immediately sync Binance fills/SL/TP/closes, or open the foldable chart to inspect Entry, SL & TP."
+                palette={palette}
+                size="md"
+              />
+            </div>
             <p className="text-[10px]" style={{ color: palette.textSubtle }}>
               Closed TP/SL trades move automatically to History tab.
             </p>
@@ -1307,9 +1373,17 @@ export function DashboardView({
         className="rounded-[18px] border p-3.5 space-y-2.5"
         style={{ backgroundColor: palette.surface, borderColor: palette.border }}
       >
-        <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
-          Interval Reports
-        </h2>
+        <div className="flex items-center gap-1.5">
+          <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
+            Interval Reports
+          </h2>
+          <InfoTip
+            title="Interval Reports"
+            description="Periodic 4-hour portfolio snapshots tracking wallet balance, 4h PnL change, and open position count."
+            palette={palette}
+            size="md"
+          />
+        </div>
         {reports.length === 0 ? (
           <p className="text-[13px] text-center py-4" style={{ color: palette.textSubtle }}>
             No reports yet

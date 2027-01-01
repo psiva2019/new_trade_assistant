@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import type { Palette, ThemeMode } from "@/lib/theme";
 import { apiGet, apiPost, apiPut } from "@/lib/api";
+import { InfoTip } from "./InfoTip";
 
 interface Props {
   palette: Palette;
@@ -134,8 +135,13 @@ export function SettingsView({
 
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <div className="text-[14px] font-bold" style={{ color: palette.text }}>
-              Pause Trading (Kill-Switch)
+            <div className="flex items-center gap-1.5 text-[14px] font-bold" style={{ color: palette.text }}>
+              <span>Pause Trading (Kill-Switch)</span>
+              <InfoTip
+                title="Pause Trading (Kill-Switch)"
+                description="Immediately stops all new Manual, Auto Pick, and Scheduler entries. Already-open Spot OCO and Futures SL/TP orders stay active on Binance."
+                palette={palette}
+              />
             </div>
             <div className="text-[11px]" style={{ color: palette.textSubtle }}>
               Blocks all new analysis execution &amp; auto-pick cycles
@@ -151,8 +157,13 @@ export function SettingsView({
 
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <div className="text-[14px] font-bold" style={{ color: palette.text }}>
-              Testnet Mode
+            <div className="flex items-center gap-1.5 text-[14px] font-bold" style={{ color: palette.text }}>
+              <span>Testnet Mode</span>
+              <InfoTip
+                title="Testnet Mode"
+                description="When ON, orders go to Binance Spot/Futures Testnet using virtual funds. Turn OFF only when you are ready to trade with real funds on Mainnet."
+                palette={palette}
+              />
             </div>
             <div className="text-[11px]" style={{ color: palette.textSubtle }}>
               Use Binance Spot/Futures Testnet endpoints
@@ -167,8 +178,15 @@ export function SettingsView({
         </div>
 
         <div className="space-y-1.5">
-          <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
-            Binance Mode
+          <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
+            <span>Binance Mode</span>
+            <InfoTip
+              title="Binance Mode (SPOT / FUTURES / BOTH)"
+              description="• SPOT: BUY opens Spot LONG; SELL only closes existing Spot holdings.
+• FUTURES: BUY opens ISOLATED LONG; SELL opens ISOLATED SHORT.
+• BOTH: Opens only 1 market per trade — BUY uses Spot LONG (no liquidation), SELL uses Futures SHORT (ISOLATED)."
+              palette={palette}
+            />
           </div>
           <div
             className="grid grid-cols-3 rounded-[10px] border p-[3px] gap-[3px]"
@@ -200,11 +218,19 @@ export function SettingsView({
         className="rounded-[18px] border p-3.5 space-y-2.5"
         style={{ backgroundColor: palette.surface, borderColor: palette.border }}
       >
-        <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
-          Binance API Keys
-        </h2>
+        <div className="flex items-center gap-1.5">
+          <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
+            Binance API Keys
+          </h2>
+          <InfoTip
+            title="Binance API Keys"
+            description="Encrypted with AES-256-GCM before storing in the database. Leave blank after saving to keep your existing keys untouched."
+            palette={palette}
+          />
+        </div>
         <Field
           label="Spot API Key"
+          info="API key for Binance Spot (or Spot Testnet). Required for balances, charts, and Spot LONG orders."
           value={secrets.binanceApiKey}
           onChange={(v) => setSecrets({ ...secrets, binanceApiKey: v })}
           placeholder={settings.binanceApiKey ? "Saved — blank to keep" : "Required"}
@@ -212,6 +238,7 @@ export function SettingsView({
         />
         <Field
           label="Spot API Secret"
+          info="Secret key paired with your Spot API Key. Used to sign orders and fetch private trade/PnL history."
           value={secrets.binanceApiSecret}
           onChange={(v) => setSecrets({ ...secrets, binanceApiSecret: v })}
           placeholder={settings.binanceApiSecret ? "Saved — blank to keep" : "Required"}
@@ -220,6 +247,7 @@ export function SettingsView({
         />
         <Field
           label="Futures API Key (Testnet separate)"
+          info="Binance Testnet uses a separate API key for Futures vs Spot. On Mainnet, leave blank if your main key already has Futures permission."
           value={secrets.binanceFuturesApiKey}
           onChange={(v) => setSecrets({ ...secrets, binanceFuturesApiKey: v })}
           placeholder={settings.binanceFuturesApiKey ? "Saved — blank to keep" : "Optional on Mainnet"}
@@ -227,6 +255,7 @@ export function SettingsView({
         />
         <Field
           label="Futures API Secret (Testnet separate)"
+          info="Secret key for Futures Testnet (or optional separate Futures key on Mainnet)."
           value={secrets.binanceFuturesApiSecret}
           onChange={(v) => setSecrets({ ...secrets, binanceFuturesApiSecret: v })}
           placeholder={settings.binanceFuturesApiSecret ? "Saved — blank to keep" : "Optional on Mainnet"}
@@ -240,11 +269,19 @@ export function SettingsView({
         className="rounded-[18px] border p-3.5 space-y-2.5"
         style={{ backgroundColor: palette.surface, borderColor: palette.border }}
       >
-        <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
-          AI Provider (Gemini / OpenAI)
-        </h2>
+        <div className="flex items-center gap-1.5">
+          <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
+            AI Provider (Gemini / OpenAI)
+          </h2>
+          <InfoTip
+            title="AI Provider"
+            description="Controls which LLM endpoint and models power the Coin Analyser, TA, Sentiment, Event, and Super agents."
+            palette={palette}
+          />
+        </div>
         <Field
           label="AI Base URL"
+          info="API endpoint for your LLM provider (e.g. Google Gemini or OpenAI-compatible gateway URL)."
           value={settings.aiBaseUrl || ""}
           onChange={(v) => setSettings({ ...settings, aiBaseUrl: v })}
           placeholder="https://generativelanguage.googleapis.com"
@@ -252,6 +289,7 @@ export function SettingsView({
         />
         <Field
           label="Primary Model"
+          info="Main AI model used by all analysis agents (unless overridden per run on the Dashboard)."
           value={settings.aiModel || ""}
           onChange={(v) => setSettings({ ...settings, aiModel: v })}
           placeholder="gemini-helium"
@@ -259,6 +297,7 @@ export function SettingsView({
         />
         <Field
           label="Fallback Model"
+          info="Backup model automatically tried if the Primary Model times out, hits rate limits, or errors."
           value={settings.aiFallbackModel || ""}
           onChange={(v) => setSettings({ ...settings, aiFallbackModel: v })}
           placeholder="gemini-3.5-flash-lite"
@@ -266,6 +305,7 @@ export function SettingsView({
         />
         <Field
           label="AI API Key"
+          info="Encrypted API key for your AI provider. Blank keeps the currently saved key."
           value={secrets.aiApiKey}
           onChange={(v) => setSecrets({ ...secrets, aiApiKey: v })}
           placeholder={settings.aiApiKey ? "Saved — blank to keep" : "Enter API key"}
@@ -279,12 +319,20 @@ export function SettingsView({
         className="rounded-[18px] border p-3.5 space-y-2.5"
         style={{ backgroundColor: palette.surface, borderColor: palette.border }}
       >
-        <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
-          Risk Rules
-        </h2>
+        <div className="flex items-center gap-1.5">
+          <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
+            Risk Rules
+          </h2>
+          <InfoTip
+            title="Risk Rules"
+            description="Controls position sizing, leverage caps, concurrent trades, and S/R-bounded Stop Loss / Take Profit distances."
+            palette={palette}
+          />
+        </div>
         <div className="grid grid-cols-2 gap-2">
           <Field
             label="Max Alloc %"
+            info="Percentage of your available USDT balance used per trade (Spot notional, or Futures margin before leverage)."
             type="number"
             value={String(settings.riskMaxAllocationPct ?? 10)}
             onChange={(v) => setSettings({ ...settings, riskMaxAllocationPct: v })}
@@ -292,6 +340,7 @@ export function SettingsView({
           />
           <Field
             label="Max Positions"
+            info="Maximum combined open + pending positions allowed across Spot and Futures. Auto Pick skips when this limit is full."
             type="number"
             value={String(settings.riskMaxOpenPositions ?? 5)}
             onChange={(v) => setSettings({ ...settings, riskMaxOpenPositions: v })}
@@ -299,6 +348,7 @@ export function SettingsView({
           />
           <Field
             label="Max Leverage"
+            info="Maximum leverage for Futures trades (always placed in ISOLATED margin mode). Event trades are capped at 2x."
             type="number"
             value={String(settings.riskMaxLeverage ?? 5)}
             onChange={(v) => setSettings({ ...settings, riskMaxLeverage: v })}
@@ -306,6 +356,7 @@ export function SettingsView({
           />
           <Field
             label="Drawdown Kill %"
+            info="Daily loss circuit-breaker threshold (% of account equity). Note: currently saved as your target limit; only the manual Kill-Switch and Event Guard pause trades automatically."
             type="number"
             value={String(settings.riskDailyDrawdownKillPct ?? 5)}
             onChange={(v) => setSettings({ ...settings, riskDailyDrawdownKillPct: v })}
@@ -313,6 +364,7 @@ export function SettingsView({
           />
           <Field
             label="Stop Loss %"
+            info="Target Stop Loss percentage. Actual SL is anchored below 1h support (or above resistance) with a wick-safe ATR buffer and extra cushion after recent SL hits."
             type="number"
             value={String(settings.riskSlPct ?? 2)}
             onChange={(v) => setSettings({ ...settings, riskSlPct: v })}
@@ -320,6 +372,7 @@ export function SettingsView({
           />
           <Field
             label="Take Profit %"
+            info="Target Take Profit percentage. Actual TP is anchored just inside the nearest 1h resistance (or support for shorts) when Risk:Reward >= 1.1."
             type="number"
             value={String(settings.riskTpPct ?? 4)}
             onChange={(v) => setSettings({ ...settings, riskTpPct: v })}
@@ -358,9 +411,16 @@ export function SettingsView({
       >
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <h2 className="text-[15px] font-extrabold" style={{ color: palette.text }}>
-              Link iPhone App
-            </h2>
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-[15px] font-extrabold" style={{ color: palette.text }}>
+                Link iPhone App
+              </h2>
+              <InfoTip
+                title="Link iPhone App"
+                description="Generates a short-lived 6-digit code so you can sign into the native iOS app without typing Google credentials."
+                palette={palette}
+              />
+            </div>
             <p className="text-[11px] mt-0.5" style={{ color: palette.textSubtle }}>
               One-time 6-digit code for the native iOS app.
             </p>
@@ -422,9 +482,16 @@ export function SettingsView({
         </h2>
 
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[14px] font-semibold" style={{ color: palette.text }}>
-            Theme ({themeMode === "black" ? "Black" : "Light"})
-          </span>
+          <div className="flex items-center gap-1.5">
+            <span className="text-[14px] font-semibold" style={{ color: palette.text }}>
+              Theme ({themeMode === "black" ? "Black" : "Light"})
+            </span>
+            <InfoTip
+              title="App Theme"
+              description="Switches the web app between OLED Black mode and Light mode. Saved per browser."
+              palette={palette}
+            />
+          </div>
           <button
             type="button"
             onClick={onToggleTheme}
@@ -441,6 +508,7 @@ export function SettingsView({
 
         <Field
           label="ntfy.sh Topic (free iPhone lock-screen push)"
+          info="Subscribe to this private topic name in the free iOS ntfy app to receive instant lock-screen alerts on Limit fills, SL/TP hits, Auto Pick runs, and Market Events."
           value={settings.ntfyTopic || ""}
           onChange={(v) => setSettings({ ...settings, ntfyTopic: v })}
           placeholder="e.g. my-secret-binance-agent-987"
@@ -504,6 +572,7 @@ export function SettingsView({
 
 function Field({
   label,
+  info,
   value,
   onChange,
   placeholder,
@@ -512,6 +581,7 @@ function Field({
   palette,
 }: {
   label: string;
+  info?: string;
   value: string;
   onChange: (v: string) => void;
   placeholder?: string;
@@ -521,12 +591,15 @@ function Field({
 }) {
   return (
     <div className="space-y-1 min-w-0">
-      <label
-        className="block text-[10px] font-bold uppercase tracking-wider truncate"
-        style={{ color: palette.textSubtle }}
-      >
-        {label}
-      </label>
+      <div className="flex items-center gap-1 min-w-0">
+        <label
+          className="block text-[10px] font-bold uppercase tracking-wider truncate"
+          style={{ color: palette.textSubtle }}
+        >
+          {label}
+        </label>
+        {info && <InfoTip title={label} description={info} palette={palette} />}
+      </div>
       <input
         type={secure ? "password" : type}
         value={value}
