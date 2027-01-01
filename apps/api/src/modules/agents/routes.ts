@@ -130,7 +130,12 @@ export function agentRoutes(app: FastifyInstance, prefix = "") {
            AND NOT (
              run_id IS NULL
              AND agent = 'execution'
-             AND (reasoning LIKE '[SPOT]%' OR reasoning LIKE '[FUTURES]%')
+             AND (
+               reasoning LIKE '[SPOT]%'
+               OR reasoning LIKE '[FUTURES]%'
+               OR reasoning LIKE '[MANUAL OVERRIDE]%'
+               OR reasoning LIKE '[AUTO-DETECTED MANUAL CLOSE]%'
+             )
            )
          ORDER BY created_at DESC LIMIT $2`,
         [userId, limit]
@@ -156,6 +161,35 @@ export function agentRoutes(app: FastifyInstance, prefix = "") {
           createdAt: r.created_at,
         })),
       });
+    }
+  );
+
+  const RemoveDecisionSchema = z.object({
+    runId: z.string().uuid().optional(),
+    ids: z.array(z.string().uuid()).min(1).max(100).optional(),
+  });
+
+  app.post(
+    `${prefix}/decisions/remove`,
+    { preHandler: [authenticate] },
+    async (request, reply) => {
+      const userId = (request.user as { sub: string }).sub;
+      const parsed = RemoveDecisionSchema.safeParse(request.body ?? {});
+      if (!parsed.success || (!parsed.data.runId && !parsed.data.ids?.length)) {
+        return reply.status(400).send({ ok: false, error: "Provide runId or ids to remove" });
+      }
+      if (parsed.data.runId) {
+        await query("DELETE FROM decision_traces WHERE user_id = $1 AND run_id = $2", [
+          userId,
+          parsed.data.runId,
+        ]);
+      } else if (parsed.data.ids?.length) {
+        await query("DELETE FROM decision_traces WHERE user_id = $1 AND id = ANY($2::uuid[])", [
+          userId,
+          parsed.data.ids,
+        ]);
+      }
+      return reply.send({ ok: true });
     }
   );
 

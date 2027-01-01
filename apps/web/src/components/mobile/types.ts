@@ -298,9 +298,12 @@ export function isOrderTakenRun(run: DecisionRun): boolean {
 }
 
 export function isMonitorLifecycleDecision(d: Decision): boolean {
-  if (d.runId) return false;
   if (d.agent !== "execution") return false;
   const text = (d.reasoning || "").trim();
+  if (/^\[(MANUAL OVERRIDE|AUTO-DETECTED MANUAL CLOSE)\]/i.test(text)) {
+    return true;
+  }
+  if (d.runId) return false;
   return /^\[(SPOT|FUTURES)\]/i.test(text);
 }
 

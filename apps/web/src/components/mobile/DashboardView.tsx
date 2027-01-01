@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { CandlestickChart, ChevronDown, ChevronUp, Clock, Loader2, RefreshCw, Search, X } from "lucide-react";
+import { CandlestickChart, ChevronDown, ChevronUp, Clock, Loader2, RefreshCw, Search, Trash2, X } from "lucide-react";
 import type { Palette } from "@/lib/theme";
 import { apiDelete, apiGet, apiPatch, apiPost } from "@/lib/api";
 import { PositionChart } from "@/components/PositionChart";
@@ -109,6 +109,7 @@ export function DashboardView({
   const [manualCloseTarget, setManualCloseTarget] = useState<Position | null>(null);
   const [manualCloseNote, setManualCloseNote] = useState("");
   const [manualCloseBusy, setManualCloseBusy] = useState(false);
+  const [removingRunKey, setRemovingRunKey] = useState<string | null>(null);
   const [nowTs, setNowTs] = useState(() => Date.now());
 
   const toggleChart = (id: string) =>
@@ -355,6 +356,23 @@ export function DashboardView({
       onRefresh({ silent: true });
     } catch (err: any) {
       setStatusMsg({ text: err?.message ?? "Failed to clear decisions", isError: true });
+    }
+  };
+
+  const removeDecisionRun = async (run: DecisionRun) => {
+    if (!window.confirm(`Remove ${run.symbol} decision run from Recent Decisions?`)) return;
+    const rawRunId = run.key.startsWith("run:") ? run.key.slice(4) : null;
+    const ids = run.allSteps.map((s) => s.id).filter(Boolean);
+    if (!rawRunId && ids.length === 0) return;
+
+    setRemovingRunKey(run.key);
+    try {
+      await apiPost("/api/decisions/remove", rawRunId ? { runId: rawRunId } : { ids });
+      onRefresh({ silent: true });
+    } catch (err: any) {
+      setStatusMsg({ text: err?.message ?? "Failed to remove decision run", isError: true });
+    } finally {
+      setRemovingRunKey(null);
     }
   };
 
@@ -1064,9 +1082,28 @@ export function DashboardView({
                         </span>
                       )}
                     </div>
-                    <span className="text-[11px] shrink-0" style={{ color: palette.textSubtle }}>
-                      {new Date(run.latestAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-[11px]" style={{ color: palette.textSubtle }}>
+                        {new Date(run.latestAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                      </span>
+                      {!run.isRunning && (
+                        <button
+                          type="button"
+                          disabled={removingRunKey === run.key}
+                          onClick={() => void removeDecisionRun(run)}
+                          aria-label={`Remove ${run.symbol} decision run`}
+                          title="Remove this run"
+                          className="p-1 rounded-md transition active:scale-90 disabled:opacity-50"
+                          style={{ color: palette.danger, backgroundColor: palette.dangerBg }}
+                        >
+                          {removingRunKey === run.key ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {run.models.length > 0 && (

@@ -119,6 +119,24 @@ test("Frontend decision helpers drop monitor lifecycle spam, categorize runs, an
     createdAt: "2027-01-01T06:45:00Z",
   };
   assert.equal(isMonitorLifecycleDecision(monitorTrace), true);
+  assert.equal(
+    isMonitorLifecycleDecision({
+      ...monitorTrace,
+      id: "mo1",
+      runId: null,
+      reasoning: "[MANUAL OVERRIDE] Closed SPOT LONG @ 72.530000 (+0.1600 USDT)",
+    }),
+    true
+  );
+  assert.equal(
+    isMonitorLifecycleDecision({
+      ...monitorTrace,
+      id: "mo2",
+      runId: "run-auto-1",
+      reasoning: "[AUTO-DETECTED MANUAL CLOSE] Futures LONG closed directly on Binance",
+    }),
+    true
+  );
 
   const decisions = [
     monitorTrace,
