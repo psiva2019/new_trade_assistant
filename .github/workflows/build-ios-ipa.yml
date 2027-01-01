@@ -12,6 +12,8 @@ on:
           - Release
           - Debug
   push:
+    branches:
+      - new_main
     tags:
       - "mobile-v*"
 
