@@ -22,11 +22,16 @@ export default function Login() {
   const { signIn } = useAuth();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [sessionExpired, setSessionExpired] = useState(false);
   const [gisReady, setGisReady] = useState(false);
   const initialized = useRef(false);
   const googleButtonRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("expired") === "1") setSessionExpired(true);
+    }
     // Load Google Identity Services script
     const script = document.createElement("script");
     script.src = "https://accounts.google.com/gsi/client";
@@ -103,6 +108,12 @@ export default function Login() {
           <h1 className="text-2xl font-bold text-gray-800">Welcome back</h1>
           <p className="text-gray-500 mt-2">Sign in to your trading dashboard</p>
         </div>
+
+        {sessionExpired && !error && (
+          <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 mb-6 text-amber-800 text-sm">
+            Your session expired — please sign in again to continue.
+          </div>
+        )}
 
         {error && (
           <div className="bg-rose-50 border border-rose-200 rounded-xl p-4 mb-6 text-rose-700 text-sm flex items-center gap-2">

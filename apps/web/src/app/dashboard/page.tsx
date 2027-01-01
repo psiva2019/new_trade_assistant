@@ -387,7 +387,7 @@ const fmtUsdt = (n: number | null | undefined) =>
     : "—";
 
 export default function DashboardPage() {
-  const { user, signOut } = useAuth();
+  const { user, loading: authLoading, signOut } = useAuth();
   const [activeTab, setActiveTab] = useState("dashboard");
   const [decisions, setDecisions] = useState<Decision[]>([]);
   const [positions, setPositions] = useState<Position[]>([]);
@@ -451,8 +451,14 @@ export default function DashboardPage() {
   }, []);
 
   useEffect(() => {
+    if (authLoading) return;
+    if (!user) {
+      removeToken();
+      window.location.replace("/login");
+      return;
+    }
     load();
-  }, [load]);
+  }, [authLoading, user, load]);
 
   const totalPnl =
     livePnl?.ok && typeof livePnl.totalNetPnl === "number"
@@ -462,8 +468,21 @@ export default function DashboardPage() {
   const handleSignOut = () => {
     signOut();
     removeToken();
-    window.location.assign("/");
+    window.location.assign("/login");
   };
+
+  if (authLoading || !user) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gradient-to-b from-slate-50 via-indigo-50 to-blue-50">
+        <div className="flex flex-col items-center gap-3 text-sm text-gray-600">
+          <Loader2 className="w-6 h-6 animate-spin text-blue-600" />
+          <span>{authLoading ? "Checking session..." : "Redirecting to sign in..."}</span>
+        </div>
+      </div>
+    );
+  }
+
+  const isAuthError = Boolean(error && /invalid|expired|missing bearer|session expired/i.test(error));
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-slate-50 via-indigo-50 to-blue-50">
@@ -507,7 +526,11 @@ export default function DashboardPage() {
         {error && (
           <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 mb-6 text-rose-700 text-sm flex items-center gap-2">
             <span>⚠️</span> {error}
-            <button onClick={() => load()} className="ml-auto underline text-blue-600">Retry</button>
+            {isAuthError ? (
+              <button onClick={handleSignOut} className="ml-auto underline font-semibold text-blue-600">Sign in</button>
+            ) : (
+              <button onClick={() => load()} className="ml-auto underline text-blue-600">Retry</button>
+            )}
           </div>
         )}
 

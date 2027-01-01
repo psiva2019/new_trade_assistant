@@ -21,17 +21,23 @@ const AuthContext = createContext<AuthContextType | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
+  const [token, setTokenState] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    const token = getToken();
-    if (token) {
+    const stored = getToken();
+    if (stored) {
       try {
-        const part = token.split(".")[1] || "";
+        const part = stored.split(".")[1] || "";
         const base64 = part.replace(/-/g, "+").replace(/_/g, "/");
         const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
         const payload = JSON.parse(atob(padded));
-        setUser({ id: payload.sub, email: payload.email, name: payload.name });
+        if (typeof payload.exp === "number" && payload.exp * 1000 <= Date.now()) {
+          removeToken();
+        } else {
+          setTokenState(stored);
+          setUser({ id: payload.sub, email: payload.email, name: payload.name });
+        }
       } catch {
         removeToken();
       }
@@ -39,18 +45,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setLoading(false);
   }, []);
 
-  const signIn = (token: string, user: User) => {
-    setToken(token);
-    setUser(user);
+  const signIn = (newToken: string, newUser: User) => {
+    setToken(newToken);
+    setTokenState(newToken);
+    setUser(newUser);
   };
 
   const signOut = () => {
     removeToken();
+    setTokenState(null);
     setUser(null);
   };
 
   return (
-    <AuthContext.Provider value={{ user, token: getToken(), loading, signIn, signOut }}>
+    <AuthContext.Provider value={{ user, token, loading, signIn, signOut }}>
       {children}
     </AuthContext.Provider>
   );

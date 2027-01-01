@@ -7,10 +7,25 @@ function authHeaders() {
   } catch {
     token = "";
   }
-  return {
-    Authorization: `Bearer ${token}`,
+  const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+let redirectingToLogin = false;
+
+function handleUnauthorized() {
+  removeToken();
+  if (typeof window === "undefined") return;
+  const path = window.location.pathname;
+  if (path !== "/login" && !redirectingToLogin) {
+    redirectingToLogin = true;
+    window.location.replace("/login?expired=1");
+  }
 }
 
 async function responseError(res: Response) {
@@ -28,36 +43,48 @@ async function responseError(res: Response) {
   return new Error(body);
 }
 
-export async function apiGet(path: string) {
-  const res = await fetch(`${API_URL}${path}`, { headers: authHeaders() });
+async function handleResponse(res: Response, hadToken: boolean) {
+  if (res.status === 401) {
+    const path = typeof window !== "undefined" ? window.location.pathname : "";
+    if (hadToken || path === "/dashboard" || path === "/settings") {
+      handleUnauthorized();
+      throw new Error("Session expired. Redirecting to sign in...");
+    }
+  }
   if (!res.ok) throw await responseError(res);
   return res.json();
+}
+
+export async function apiGet(path: string) {
+  const headers = authHeaders();
+  const res = await fetch(`${API_URL}${path}`, { headers });
+  return handleResponse(res, Boolean(headers.Authorization));
 }
 
 export async function apiPost(path: string, body: unknown) {
+  const headers = authHeaders();
   const res = await fetch(`${API_URL}${path}`, {
     method: "POST",
-    headers: authHeaders(),
+    headers,
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw await responseError(res);
-  return res.json();
+  return handleResponse(res, Boolean(headers.Authorization));
 }
 
 export async function apiPut(path: string, body: unknown) {
+  const headers = authHeaders();
   const res = await fetch(`${API_URL}${path}`, {
     method: "PUT",
-    headers: authHeaders(),
+    headers,
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw await responseError(res);
-  return res.json();
+  return handleResponse(res, Boolean(headers.Authorization));
 }
 
 export async function apiDelete(path: string) {
-  const res = await fetch(`${API_URL}${path}`, { headers: authHeaders(), method: "DELETE" });
-  if (!res.ok) throw await responseError(res);
-  return res.json();
+  const headers = authHeaders();
+  const res = await fetch(`${API_URL}${path}`, { headers, method: "DELETE" });
+  return handleResponse(res, Boolean(headers.Authorization));
 }
 
 export function getToken() {
