@@ -3,6 +3,7 @@ import { loadAgentContext } from "./context";
 import { sendExpoPush } from "../lib/push";
 import { placeSpotProtection, placeFuturesProtection } from "./protection";
 import { checkAndEnforceDrawdownKill } from "./drawdown";
+import { detectExitReason } from "./close-detect";
 
 const PENDING_TTL_MS = 4 * 60 * 60 * 1000; // Auto-cancel unfilled LIMIT entries after 4 hours
 const REPAIR_COOLDOWN_MS = 5 * 60 * 1000; // Retry missing SL/TP protection at most every 5 minutes
@@ -314,6 +315,8 @@ export async function monitorPositionsForUser(
           let exitPrice = entryPrice;
           let exitFeeUsdt = 0;
           let exitQtyTotal = quantity;
+          const closingOrderIds: string[] = [];
+          let hasClosingTrades = false;
           try {
             const openedMs = new Date(pos.opened_at).getTime();
             const trades = await ctx.binance.spotMyTrades(symbol, 50, Math.max(0, openedMs - 5000));
@@ -321,9 +324,13 @@ export async function monitorPositionsForUser(
               (t) => t?.isBuyer === false && Number(t?.time ?? 0) >= openedMs - 5000
             );
             if (sells.length > 0) {
+              hasClosingTrades = true;
               let sumQty = 0;
               let sumQuote = 0;
               for (const t of sells) {
+                if (t?.orderId !== undefined && t?.orderId !== null) {
+                  closingOrderIds.push(String(t.orderId));
+                }
                 const q = Number(t?.qty ?? 0);
                 const p = Number(t?.price ?? 0);
                 if (q > 0 && p > 0) {
@@ -347,21 +354,56 @@ export async function monitorPositionsForUser(
             // Keep entryPrice fallback
           }
 
-          const pnl = (exitPrice - entryPrice) * exitQtyTotal - exitFeeUsdt;
-          const { eventType, label } = classifyExit("LONG", exitPrice, entryPrice, slPrice, tpPrice);
+          let slOrderStatus: string | null = null;
+          let tpOrderStatus: string | null = null;
+          if (hasClosingTrades && pos.sl_order_id && /^\d+$/.test(String(pos.sl_order_id))) {
+            const ord = await ctx.binance.spotGetOrder(symbol, String(pos.sl_order_id)).catch(() => null);
+            slOrderStatus = ord?.status ? String(ord.status) : null;
+          }
+          if (hasClosingTrades && pos.tp_order_id && /^\d+$/.test(String(pos.tp_order_id))) {
+            const ord = await ctx.binance.spotGetOrder(symbol, String(pos.tp_order_id)).catch(() => null);
+            tpOrderStatus = ord?.status ? String(ord.status) : null;
+          }
 
-          const closeReason = eventType === "TP_HIT" ? "TP_HIT" : eventType === "SL_HIT" ? "SL_HIT" : "CLOSED";
+          const pnl = (exitPrice - entryPrice) * exitQtyTotal - exitFeeUsdt;
+          const detected = detectExitReason({
+            side: "LONG",
+            exitPrice,
+            entryPrice,
+            slPrice,
+            tpPrice,
+            slOrderId: pos.sl_order_id ? String(pos.sl_order_id) : null,
+            tpOrderId: pos.tp_order_id ? String(pos.tp_order_id) : null,
+            closingOrderIds,
+            slOrderStatus,
+            tpOrderStatus,
+            hasClosingTrades,
+          });
+          const { closeReason, eventType, label } = detected;
+
           repairCooldowns.delete(String(pos.id));
           await query(
-            "UPDATE positions SET status = 'closed', pnl = $2, exit_price = $3, close_reason = $4, closed_at = NOW() WHERE id = $1 AND status = 'open'",
+            "UPDATE positions SET status = 'closed', pnl = $2, exit_price = $3, close_reason = $4, sl_placed = false, tp_placed = false, closed_at = NOW() WHERE id = $1 AND status = 'open'",
             [pos.id, pnl, exitPrice, closeReason]
           );
+          if (closeReason === "MANUAL_CLOSE" && pos.entry_run_id) {
+            await query(
+              `INSERT INTO decision_traces (user_id, run_id, symbol, side, agent, confidence, reasoning, executed)
+               VALUES ($1, $2, $3, 'SELL', 'execution', 1, $4, true)`,
+              [
+                userId,
+                pos.entry_run_id,
+                symbol,
+                `[AUTO-DETECTED MANUAL CLOSE] Spot LONG closed directly on Binance @ ${exitPrice.toFixed(6)} (${pnl >= 0 ? "+" : ""}${pnl.toFixed(4)} USDT)${closingOrderIds.length > 0 ? ` [order ${closingOrderIds[0]}]` : ""}`,
+              ]
+            );
+          }
           result.closed += 1;
           await sendExpoPush(userId, {
             eventType,
             title: `[SPOT] ${label} · ${symbol}`,
             body: `Exit ${exitPrice.toFixed(4)} (entry ${entryPrice.toFixed(4)}) · PnL ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} USDT`,
-            data: { market: "SPOT", symbol, exitPrice, entryPrice, pnl },
+            data: { market: "SPOT", symbol, exitPrice, entryPrice, pnl, closeReason },
           });
         } else {
           // FUTURES open position check
@@ -431,19 +473,25 @@ export async function monitorPositionsForUser(
 
           let exitPrice = entryPrice;
           let realizedPnl: number | null = null;
+          const closingOrderIds: string[] = [];
+          let hasClosingTrades = false;
+          const exitSide = side === "LONG" ? "SELL" : "BUY";
           try {
             const openedMs = new Date(pos.opened_at).getTime();
             const trades = await ctx.binance.futuresUserTrades(symbol, 50, Math.max(0, openedMs - 5000));
-            const exitSide = side === "LONG" ? "SELL" : "BUY";
             const closes = (Array.isArray(trades) ? trades : []).filter(
               (t) => t?.side === exitSide && Number(t?.time ?? 0) >= openedMs - 5000
             );
             if (closes.length > 0) {
+              hasClosingTrades = true;
               let sumQty = 0;
               let sumQuote = 0;
               let grossRealized = 0;
               let feesUsdt = 0;
               for (const t of closes) {
+                if (t?.orderId !== undefined && t?.orderId !== null) {
+                  closingOrderIds.push(String(t.orderId));
+                }
                 const q = Number(t?.qty ?? 0);
                 const p = Number(t?.price ?? 0);
                 if (q > 0 && p > 0) {
@@ -475,20 +523,43 @@ export async function monitorPositionsForUser(
               : side === "SHORT"
                 ? (entryPrice - exitPrice) * quantity
                 : (exitPrice - entryPrice) * quantity;
-          const { eventType, label } = classifyExit(side, exitPrice, entryPrice, slPrice, tpPrice);
-          const closeReason = eventType === "TP_HIT" ? "TP_HIT" : eventType === "SL_HIT" ? "SL_HIT" : "CLOSED";
+          const detected = detectExitReason({
+            side,
+            exitPrice,
+            entryPrice,
+            slPrice,
+            tpPrice,
+            slOrderId: pos.sl_order_id ? String(pos.sl_order_id) : null,
+            tpOrderId: pos.tp_order_id ? String(pos.tp_order_id) : null,
+            closingOrderIds,
+            hasClosingTrades,
+          });
+          const { closeReason, eventType, label } = detected;
 
           repairCooldowns.delete(String(pos.id));
           await query(
-            "UPDATE positions SET status = 'closed', pnl = $2, exit_price = $3, close_reason = $4, closed_at = NOW() WHERE id = $1 AND status = 'open'",
+            "UPDATE positions SET status = 'closed', pnl = $2, exit_price = $3, close_reason = $4, sl_placed = false, tp_placed = false, closed_at = NOW() WHERE id = $1 AND status = 'open'",
             [pos.id, pnl, exitPrice, closeReason]
           );
+          if (closeReason === "MANUAL_CLOSE" && pos.entry_run_id) {
+            await query(
+              `INSERT INTO decision_traces (user_id, run_id, symbol, side, agent, confidence, reasoning, executed)
+               VALUES ($1, $2, $3, $4, 'execution', 1, $5, true)`,
+              [
+                userId,
+                pos.entry_run_id,
+                symbol,
+                exitSide,
+                `[AUTO-DETECTED MANUAL CLOSE] Futures ${side} closed directly on Binance @ ${exitPrice.toFixed(6)} (${pnl >= 0 ? "+" : ""}${pnl.toFixed(4)} USDT)${closingOrderIds.length > 0 ? ` [order ${closingOrderIds[0]}]` : ""}`,
+              ]
+            );
+          }
           result.closed += 1;
           await sendExpoPush(userId, {
             eventType,
             title: `[FUTURES] ${label} · ${symbol}`,
             body: `${side} exit ${exitPrice.toFixed(4)} (entry ${entryPrice.toFixed(4)}) · PnL ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} USDT`,
-            data: { market: "FUTURES", symbol, side, exitPrice, entryPrice, pnl },
+            data: { market: "FUTURES", symbol, side, exitPrice, entryPrice, pnl, closeReason },
           });
         }
       } catch (err: any) {

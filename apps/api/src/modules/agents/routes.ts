@@ -5,6 +5,9 @@ import { query } from "../../db/client";
 import { enqueueAnalysis, enqueueAutoAnalysis } from "../../bull/queues";
 import { loadAgentContext } from "../../agents/context";
 import { monitorPositionsForUser } from "../../agents/monitor";
+import { roundDownToStep } from "../../agents/sr";
+import { checkAndEnforceDrawdownKill } from "../../agents/drawdown";
+import { sendExpoPush } from "../../lib/push";
 import { clearUserPnlCache } from "../binance/routes";
 
 const AnalyzeSchema = z.object({
@@ -370,11 +373,313 @@ export function agentRoutes(app: FastifyInstance, prefix = "") {
     }
   );
 
+  const ManualCloseSchema = z.object({
+    reason: z.string().trim().max(240).optional(),
+  });
+
+  // Manual override close/cancel for an active open or pending entry (executes on Binance & tracks audit trail)
+  app.post(
+    `${prefix}/positions/:id/close`,
+    { preHandler: [authenticate] },
+    async (request, reply) => {
+      const userId = (request.user as { sub: string }).sub;
+      const { id } = request.params as { id: string };
+      const parsed = ManualCloseSchema.safeParse(request.body ?? {});
+      if (!parsed.success) {
+        return reply.status(400).send({ ok: false, error: "Invalid manual close payload" });
+      }
+      const note = parsed.data.reason?.trim() || "";
+
+      const existingRows = (await query(
+        `SELECT * FROM positions WHERE id = $1 AND user_id = $2 LIMIT 1`,
+        [id, userId]
+      )) as any[];
+      const existing = existingRows[0];
+      if (!existing) {
+        return reply.status(404).send({ ok: false, error: "Position not found" });
+      }
+      if (existing.status !== "open" && existing.status !== "pending") {
+        return reply.status(409).send({
+          ok: false,
+          error: `Position is already ${existing.status}`,
+        });
+      }
+
+      const market: "SPOT" | "FUTURES" = existing.market === "FUTURES" ? "FUTURES" : "SPOT";
+      const symbol = String(existing.symbol).toUpperCase();
+      const posSide: "LONG" | "SHORT" = existing.side === "SHORT" ? "SHORT" : "LONG";
+      const entryPrice = Number(existing.entry_price) || 0;
+      const posQty = Number(existing.quantity) || 0;
+      const baseAsset = symbol.replace(/USDT$/, "");
+
+      const ctx = await loadAgentContext(userId);
+      const noteSuffix = note ? ` · Note: ${note}` : "";
+
+      // Case 1: Cancel pending LIMIT entry on Binance
+      if (existing.status === "pending") {
+        if (existing.entry_order_id) {
+          try {
+            if (market === "FUTURES") {
+              await ctx.binance.futuresCancelOrder(symbol, String(existing.entry_order_id));
+            } else {
+              await ctx.binance.spotCancelOrder(symbol, String(existing.entry_order_id));
+            }
+          } catch (err: any) {
+            const msg = String(err?.message ?? "");
+            // Proceed if Binance says order is already canceled/filled/unknown
+            if (!/unknown order|does not exist|not found|-2011/i.test(msg)) {
+              return reply.status(502).send({
+                ok: false,
+                error: `Failed to cancel Binance order: ${msg.slice(0, 180)}`,
+              });
+            }
+          }
+        }
+
+        if (existing.entry_order_id) {
+          await query(
+            `UPDATE orders SET status = 'CANCELED' WHERE user_id = $1 AND exchange_order_id = $2`,
+            [userId, String(existing.entry_order_id)]
+          );
+        }
+
+        await query(
+          `UPDATE positions
+           SET status = 'canceled', close_reason = 'MANUAL_CANCEL', sl_placed = false, tp_placed = false,
+               closed_at = NOW(),
+               sr_note = CASE
+                 WHEN $3::text <> '' THEN COALESCE(NULLIF(sr_note, '') || ' | ', '') || 'Manual cancel: ' || $3::text
+                 ELSE sr_note
+               END
+           WHERE id = $1 AND user_id = $2`,
+          [id, userId, note]
+        );
+
+        await query(
+          `INSERT INTO decision_traces (user_id, run_id, symbol, side, agent, confidence, reasoning, executed)
+           VALUES ($1, $2, $3, 'HOLD', 'execution', 1, $4, true)`,
+          [
+            userId,
+            existing.entry_run_id ?? null,
+            symbol,
+            `[MANUAL OVERRIDE] Canceled pending ${market} ${posSide} LIMIT entry ${existing.entry_order_id ?? id}${noteSuffix}`,
+          ]
+        );
+
+        void sendExpoPush(userId, {
+          eventType: "MANUAL_CANCEL",
+          title: `Manual Cancel · ${symbol}`,
+          body: `Canceled pending ${market} ${posSide} LIMIT entry${noteSuffix}`,
+          data: { positionId: id, market, symbol, closeReason: "MANUAL_CANCEL", note: note || null },
+        });
+
+        clearUserPnlCache(userId);
+        return reply.send({
+          ok: true,
+          id,
+          symbol,
+          market,
+          status: "canceled",
+          closeReason: "MANUAL_CANCEL",
+          exitPrice: null,
+          pnl: 0,
+          exchangeOrderId: existing.entry_order_id ?? null,
+          note: note || null,
+        });
+      }
+
+      // Case 2: Close OPEN position immediately via MARKET after canceling protection orders
+      let exchangeOrderId: string | null = null;
+      let exitPrice: number | null = null;
+      let executedQty = posQty;
+      let alreadyFlat = false;
+      const closeOrderSide: "BUY" | "SELL" = posSide === "LONG" ? "SELL" : "BUY";
+
+      try {
+        if (market === "SPOT") {
+          await ctx.binance.cancelAllSpotOpenOrders(symbol).catch(() => {});
+
+          const [infoRes, accRes, tickerRes] = await Promise.all([
+            ctx.binance.exchangeInfo(symbol).catch(() => null),
+            ctx.binance.account().catch(() => null),
+            ctx.binance.spotTickerPrice(symbol).catch(() => null),
+          ]);
+
+          const filters: any[] = (infoRes as any)?.symbols?.[0]?.filters || [];
+          const lot =
+            filters.find((f) => f.filterType === "LOT_SIZE") ||
+            filters.find((f) => f.filterType === "MARKET_LOT_SIZE");
+          const stepSize = String(lot?.stepSize ?? "0.00000001");
+          const minQty = Number(lot?.minQty ?? 0);
+
+          const balances: any[] = (accRes as any)?.balances || [];
+          const assetRow = balances.find((b) => String(b.asset).toUpperCase() === baseAsset);
+          const freeBase = Number(assetRow?.free ?? 0);
+          const closeQtyRaw = Number.isFinite(freeBase) && freeBase > 0 ? Math.min(posQty, freeBase) : posQty;
+          const qtyStr = roundDownToStep(closeQtyRaw, stepSize);
+          const qtyNum = Number(qtyStr);
+
+          const liveTickerPrice = Number((tickerRes as any)?.price ?? 0);
+          if (!Number.isFinite(qtyNum) || qtyNum <= 0 || (minQty > 0 && qtyNum < minQty)) {
+            alreadyFlat = true;
+            exitPrice = liveTickerPrice > 0 ? liveTickerPrice : entryPrice;
+          } else {
+            const ord = await ctx.binance.placeOrder(symbol, "SELL", "MARKET", qtyStr);
+            exchangeOrderId = ord?.orderId ? String(ord.orderId) : null;
+            const filled = Number(ord?.executedQty ?? qtyNum);
+            const cumQuote = Number(ord?.cummulativeQuoteQty ?? 0);
+            executedQty = Number.isFinite(filled) && filled > 0 ? filled : qtyNum;
+            exitPrice =
+              cumQuote > 0 && executedQty > 0
+                ? cumQuote / executedQty
+                : liveTickerPrice > 0
+                  ? liveTickerPrice
+                  : entryPrice;
+          }
+        } else {
+          // FUTURES (ISOLATED)
+          await ctx.binance.futuresCancelAllOpenOrders(symbol).catch(() => {});
+
+          const [modeRes, riskRes, infoRes] = await Promise.all([
+            ctx.binance.futuresGetPositionMode().catch(() => ({ dualSidePosition: false })),
+            ctx.binance.futuresPositionRisk(symbol).catch(() => []),
+            ctx.binance.futuresExchangeInfo(symbol).catch(() => null),
+          ]);
+          const isHedge = Boolean((modeRes as any)?.dualSidePosition);
+          const riskRows: any[] = Array.isArray(riskRes) ? riskRes : [];
+          const match = isHedge
+            ? riskRows.find(
+                (r) =>
+                  String(r?.symbol).toUpperCase() === symbol &&
+                  String(r?.positionSide).toUpperCase() === posSide
+              )
+            : riskRows.find((r) => String(r?.symbol).toUpperCase() === symbol);
+
+          const liveAmt = match ? Math.abs(Number(match.positionAmt ?? 0)) : 0;
+          const liveMark = match ? Number(match.markPrice ?? 0) : 0;
+          const filters: any[] = (infoRes as any)?.symbols?.[0]?.filters || [];
+          const lot =
+            filters.find((f) => f.filterType === "LOT_SIZE") ||
+            filters.find((f) => f.filterType === "MARKET_LOT_SIZE");
+          const stepSize = String(lot?.stepSize ?? "0.001");
+
+          if (match && liveAmt <= 0) {
+            alreadyFlat = true;
+            exitPrice = liveMark > 0 ? liveMark : entryPrice;
+          } else {
+            const closeQtyRaw = liveAmt > 0 ? liveAmt : posQty;
+            const qtyStr = roundDownToStep(closeQtyRaw, stepSize);
+            const qtyNum = Number(qtyStr);
+            if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
+              alreadyFlat = true;
+              exitPrice = liveMark > 0 ? liveMark : entryPrice;
+            } else {
+              const ord = await ctx.binance.futuresPlaceOrder(symbol, closeOrderSide, "MARKET", qtyStr, {
+                reduceOnly: !isHedge,
+                positionSide: isHedge ? posSide : undefined,
+              });
+              exchangeOrderId = ord?.orderId ? String(ord.orderId) : null;
+              const filled = Number(ord?.executedQty ?? qtyNum);
+              const avgPx = Number(ord?.avgPrice ?? 0);
+              const cumQuote = Number(ord?.cumQuote ?? 0);
+              executedQty = Number.isFinite(filled) && filled > 0 ? filled : qtyNum;
+              exitPrice =
+                avgPx > 0
+                  ? avgPx
+                  : cumQuote > 0 && executedQty > 0
+                    ? cumQuote / executedQty
+                    : liveMark > 0
+                      ? liveMark
+                      : entryPrice;
+            }
+          }
+        }
+      } catch (err: any) {
+        return reply.status(502).send({
+          ok: false,
+          error: `Binance manual close failed: ${String(err?.message ?? "unknown error").slice(0, 200)}`,
+        });
+      }
+
+      const finalExit = exitPrice && Number.isFinite(exitPrice) && exitPrice > 0 ? exitPrice : entryPrice;
+      const realizedPnl =
+        posSide === "LONG"
+          ? (finalExit - entryPrice) * executedQty
+          : (entryPrice - finalExit) * executedQty;
+
+      if (exchangeOrderId) {
+        await query(
+          `INSERT INTO orders (user_id, market, exchange_order_id, symbol, side, type, price, quantity, status, filled_qty)
+           VALUES ($1, $2, $3, $4, $5, 'MARKET', $6, $7, 'FILLED', $7)`,
+          [userId, market, exchangeOrderId, symbol, closeOrderSide, finalExit, executedQty]
+        );
+      }
+
+      await query(
+        `UPDATE positions
+         SET status = 'closed', exit_price = $3, pnl = $4, close_reason = 'MANUAL_CLOSE',
+             sl_placed = false, tp_placed = false, closed_at = NOW(),
+             sr_note = CASE
+               WHEN $5::text <> '' THEN COALESCE(NULLIF(sr_note, '') || ' | ', '') || 'Manual close: ' || $5::text
+               ELSE sr_note
+             END
+         WHERE id = $1 AND user_id = $2`,
+        [id, userId, finalExit, realizedPnl, note]
+      );
+
+      const pnlLabel = `${realizedPnl >= 0 ? "+" : ""}${realizedPnl.toFixed(4)} USDT`;
+      await query(
+        `INSERT INTO decision_traces (user_id, run_id, symbol, side, agent, confidence, reasoning, executed)
+         VALUES ($1, $2, $3, $4, 'execution', 1, $5, true)`,
+        [
+          userId,
+          existing.entry_run_id ?? null,
+          symbol,
+          closeOrderSide,
+          `[MANUAL OVERRIDE] Closed ${market} ${posSide} @ ${finalExit.toFixed(6)} (${pnlLabel})${alreadyFlat ? " — exchange position was already flat" : ""}${exchangeOrderId ? ` [order ${exchangeOrderId}]` : ""}${noteSuffix}`,
+        ]
+      );
+
+      void sendExpoPush(userId, {
+        eventType: "MANUAL_CLOSE",
+        title: `Manual Close · ${symbol}`,
+        body: `${market} ${posSide} closed @ ${finalExit.toFixed(4)} (${pnlLabel})${noteSuffix}`,
+        data: {
+          positionId: id,
+          market,
+          symbol,
+          closeReason: "MANUAL_CLOSE",
+          exitPrice: finalExit,
+          pnl: realizedPnl,
+          exchangeOrderId,
+          note: note || null,
+        },
+      });
+
+      await checkAndEnforceDrawdownKill(userId, ctx).catch(() => {});
+      clearUserPnlCache(userId);
+
+      return reply.send({
+        ok: true,
+        id,
+        symbol,
+        market,
+        status: "closed",
+        closeReason: "MANUAL_CLOSE",
+        exitPrice: finalExit,
+        pnl: realizedPnl,
+        alreadyFlat,
+        exchangeOrderId,
+        note: note || null,
+      });
+    }
+  );
+
   const PatchPositionSchema = z.object({
     excludeFromPnl: z.boolean().optional(),
     status: z.enum(["closed", "canceled"]).optional(),
     exitPrice: z.number().positive().optional(),
-    closeReason: z.enum(["TP_HIT", "SL_HIT", "MANUAL_CLOSE", "CANCELED", "CLOSED"]).optional(),
+    closeReason: z.enum(["TP_HIT", "SL_HIT", "MANUAL_CLOSE", "MANUAL_CANCEL", "CANCELED", "CLOSED"]).optional(),
   });
 
   app.patch(

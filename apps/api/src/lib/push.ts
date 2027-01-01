@@ -3,6 +3,8 @@ import { query } from "../db/client";
 export type NotificationEventType =
   | "ENTRY"
   | "CLOSE"
+  | "MANUAL_CLOSE"
+  | "MANUAL_CANCEL"
   | "TP_HIT"
   | "SL_HIT"
   | "SL_TP_FAILED"

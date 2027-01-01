@@ -27,8 +27,19 @@ type OutcomeFilter = "ALL" | "WIN" | "LOSS" | "CANCELED";
 
 function outcomeMeta(p: Position, palette: Palette) {
   const reason = (p.closeReason ?? "").toUpperCase();
-  if (p.status === "canceled" || reason === "CANCELED") {
-    return { label: "CANCELED", color: palette.textSubtle, bg: palette.surface };
+  if (p.status === "canceled" || reason === "CANCELED" || reason === "MANUAL_CANCEL") {
+    return {
+      label: reason === "MANUAL_CANCEL" ? "MANUAL CANCEL" : "CANCELED",
+      color: reason === "MANUAL_CANCEL" ? palette.warning : palette.textSubtle,
+      bg: reason === "MANUAL_CANCEL" ? palette.warningBg : palette.surface,
+    };
+  }
+  if (reason === "MANUAL_CLOSE") {
+    return {
+      label: "MANUAL CLOSE",
+      color: p.pnl > 0 ? palette.success : p.pnl < 0 ? palette.danger : palette.warning,
+      bg: p.pnl > 0 ? palette.successBg : p.pnl < 0 ? palette.dangerBg : palette.warningBg,
+    };
   }
   if (reason === "SL_HIT" || (reason !== "TP_HIT" && p.pnl < 0)) {
     return {

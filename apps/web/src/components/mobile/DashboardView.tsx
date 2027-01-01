@@ -106,6 +106,9 @@ export function DashboardView({
   const [syncingPositions, setSyncingPositions] = useState(false);
   const [syncMsg, setSyncMsg] = useState<{ text: string; isError?: boolean } | null>(null);
   const [resolvingPosId, setResolvingPosId] = useState<string | null>(null);
+  const [manualCloseTarget, setManualCloseTarget] = useState<Position | null>(null);
+  const [manualCloseNote, setManualCloseNote] = useState("");
+  const [manualCloseBusy, setManualCloseBusy] = useState(false);
   const [nowTs, setNowTs] = useState(() => Date.now());
 
   const toggleChart = (id: string) =>
@@ -218,6 +221,46 @@ export function DashboardView({
       setSyncMsg({ text: err?.message ?? "Could not update status", isError: true });
     } finally {
       setResolvingPosId(null);
+    }
+  };
+
+  const openManualCloseModal = (pos: Position) => {
+    setManualCloseTarget(pos);
+    setManualCloseNote("");
+  };
+
+  const submitManualClose = async () => {
+    if (!manualCloseTarget) return;
+    const pos = manualCloseTarget;
+    const note = manualCloseNote.trim();
+    setManualCloseBusy(true);
+    setSyncMsg(null);
+    try {
+      const res = await apiPost(`/api/positions/${pos.id}/close`, {
+        ...(note ? { reason: note } : {}),
+      });
+      if (pos.status === "pending") {
+        setSyncMsg({
+          text: `${pos.symbol}: LIMIT order canceled manually (tracked as MANUAL_CANCEL).`,
+        });
+      } else {
+        const pnlNum = Number(res?.pnl ?? 0);
+        const exitPx = res?.exitPrice ? fmtPrice(Number(res.exitPrice)) : "—";
+        const pnlText = `${pnlNum >= 0 ? "+" : ""}${pnlNum.toFixed(2)} USDT`;
+        setSyncMsg({
+          text: `${pos.symbol}: manually closed @ ${exitPx} (${pnlText}) — tracked in History & Inspector.`,
+        });
+      }
+      setManualCloseTarget(null);
+      setManualCloseNote("");
+      onRefresh({ silent: true, forceBalances: true });
+    } catch (err: any) {
+      setSyncMsg({
+        text: err?.message ?? "Manual override close failed",
+        isError: true,
+      });
+    } finally {
+      setManualCloseBusy(false);
     }
   };
 
@@ -1330,18 +1373,25 @@ export function DashboardView({
 
                     <div className="flex items-center justify-between gap-2 text-[10px]" style={{ color: palette.textSubtle }}>
                       <span>Opened {new Date(p.openedAt).toLocaleString()}</span>
-                      <button
-                        type="button"
-                        disabled={resolvingPosId === p.id}
-                        onClick={() =>
-                          void resolveOrphanPosition(p, isPending ? "canceled" : "closed")
-                        }
-                        className="shrink-0 underline font-semibold"
-                        style={{ color: palette.textMuted }}
-                      >
-                        {isPending ? "Mark Canceled" : "Mark Closed"}
-                      </button>
+                      <span className="shrink-0 font-medium" style={{ color: palette.textMuted }}>
+                        Auto-detects Binance close (30s)
+                      </span>
                     </div>
+
+                    <button
+                      type="button"
+                      disabled={manualCloseBusy && manualCloseTarget?.id === p.id}
+                      onClick={() => openManualCloseModal(p)}
+                      className="w-full flex items-center justify-center gap-1.5 rounded-xl border py-2 text-[12px] font-bold transition active:scale-[0.99] disabled:opacity-60"
+                      style={{
+                        backgroundColor: isPending ? palette.warningBg : palette.dangerBg,
+                        borderColor: isPending ? palette.warning : palette.danger,
+                        color: isPending ? palette.warning : palette.danger,
+                      }}
+                    >
+                      <X className="w-4 h-4" />
+                      <span>{isPending ? "Cancel Limit Order (Override)" : "Manual Override Close"}</span>
+                    </button>
 
                     <button
                       type="button"
@@ -1600,6 +1650,145 @@ export function DashboardView({
                 )}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {manualCloseTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-3"
+          style={{ backgroundColor: "rgba(0,0,0,0.65)" }}
+          onClick={() => {
+            if (!manualCloseBusy) setManualCloseTarget(null);
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border p-4 space-y-3"
+            style={{ backgroundColor: palette.surface, borderColor: palette.border }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
+                  {manualCloseTarget.status === "pending"
+                    ? `Cancel ${manualCloseTarget.symbol} Limit Order`
+                    : `Manual Override Close · ${manualCloseTarget.symbol}`}
+                </h3>
+                <p className="text-[12px] mt-0.5" style={{ color: palette.textMuted }}>
+                  {manualCloseTarget.status === "pending"
+                    ? "Cancels the pending LIMIT order on Binance and logs MANUAL_CANCEL."
+                    : "Cancels Binance SL/TP orders and executes an immediate MARKET close. Tracked in History, Decision Inspector & Push Alerts."}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={manualCloseBusy}
+                onClick={() => setManualCloseTarget(null)}
+                className="p-1 rounded-lg"
+                style={{ color: palette.textMuted }}
+                aria-label="Close modal"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 text-[11px]">
+              <div
+                className="rounded-xl border p-2"
+                style={{ backgroundColor: palette.surfaceAlt, borderColor: palette.border }}
+              >
+                <div className="text-[9px] font-bold uppercase" style={{ color: palette.textSubtle }}>
+                  Market / Side
+                </div>
+                <div className="font-bold mt-0.5" style={{ color: palette.text }}>
+                  {(manualCloseTarget.market ?? "SPOT")} · {manualCloseTarget.side}
+                </div>
+              </div>
+              <div
+                className="rounded-xl border p-2"
+                style={{ backgroundColor: palette.surfaceAlt, borderColor: palette.border }}
+              >
+                <div className="text-[9px] font-bold uppercase" style={{ color: palette.textSubtle }}>
+                  Entry
+                </div>
+                <div className="font-mono font-bold mt-0.5" style={{ color: palette.text }}>
+                  {fmtPrice(manualCloseTarget.entryPrice)}
+                </div>
+              </div>
+              <div
+                className="rounded-xl border p-2"
+                style={{ backgroundColor: palette.surfaceAlt, borderColor: palette.border }}
+              >
+                <div className="text-[9px] font-bold uppercase" style={{ color: palette.textSubtle }}>
+                  {manualCloseTarget.status === "pending" ? "Qty" : "Mark / PnL"}
+                </div>
+                <div className="font-mono font-bold mt-0.5" style={{ color: palette.text }}>
+                  {manualCloseTarget.status === "pending"
+                    ? manualCloseTarget.quantity.toFixed(4)
+                    : `${fmtPrice(manualCloseTarget.markPrice)}`}
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="manual-close-reason"
+                className="block text-[11px] font-bold mb-1"
+                style={{ color: palette.textMuted }}
+              >
+                Reason / Note (optional, tracked in audit log)
+              </label>
+              <input
+                id="manual-close-reason"
+                type="text"
+                maxLength={240}
+                value={manualCloseNote}
+                onChange={(e) => setManualCloseNote(e.target.value)}
+                placeholder={
+                  manualCloseTarget.status === "pending"
+                    ? "e.g. Setup invalidated before fill"
+                    : "e.g. Taking profit early before FOMC"
+                }
+                disabled={manualCloseBusy}
+                className="w-full rounded-xl border px-3 py-2 text-[13px] outline-none"
+                style={{
+                  backgroundColor: palette.inputBg,
+                  borderColor: palette.border,
+                  color: palette.text,
+                }}
+              />
+            </div>
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                disabled={manualCloseBusy}
+                onClick={() => setManualCloseTarget(null)}
+                className="flex-1 rounded-xl border py-2.5 text-[13px] font-bold"
+                style={{
+                  backgroundColor: palette.surfaceAlt,
+                  borderColor: palette.border,
+                  color: palette.text,
+                }}
+              >
+                Keep Entry
+              </button>
+              <button
+                type="button"
+                disabled={manualCloseBusy}
+                onClick={() => void submitManualClose()}
+                className="flex-1 flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-[13px] font-extrabold text-white disabled:opacity-60"
+                style={{
+                  backgroundColor:
+                    manualCloseTarget.status === "pending" ? palette.warning : palette.danger,
+                }}
+              >
+                {manualCloseBusy && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>
+                  {manualCloseTarget.status === "pending" ? "Confirm Cancel" : "Confirm Close"}
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       )}
