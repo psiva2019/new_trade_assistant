@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { CandlestickChart, ChevronDown, ChevronUp, Loader2, RefreshCw, Search, X } from "lucide-react";
+import { CandlestickChart, ChevronDown, ChevronUp, Clock, Loader2, RefreshCw, Search, X } from "lucide-react";
 import type { Palette } from "@/lib/theme";
 import { apiDelete, apiGet, apiPost } from "@/lib/api";
 import { PositionChart } from "@/components/PositionChart";
@@ -24,6 +24,32 @@ import {
   type Position,
   type Report,
 } from "./types";
+
+function formatCountdown(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "Starting soon";
+  const totalSec = Math.ceil(ms / 1000);
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hours > 0) return `${hours}h ${String(mins).padStart(2, "0")}m ${String(secs).padStart(2, "0")}s`;
+  if (mins > 0) return `${mins}m ${String(secs).padStart(2, "0")}s`;
+  return `${secs}s`;
+}
+
+function formatRunClock(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  const timeStr = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  if (sameDay) return timeStr;
+  const dateStr = d.toLocaleDateString([], { month: "short", day: "numeric" });
+  return `${dateStr}, ${timeStr}`;
+}
 
 interface Props {
   palette: Palette;
@@ -75,9 +101,32 @@ export function DashboardView({
   const [selectedStep, setSelectedStep] = useState<Decision | null>(null);
   const [showPrompt, setShowPrompt] = useState(false);
   const [expandedCharts, setExpandedCharts] = useState<Record<string, boolean>>({});
+  const [nowTs, setNowTs] = useState(() => Date.now());
 
   const toggleChart = (id: string) =>
     setExpandedCharts((prev) => ({ ...prev, [id]: !prev[id] }));
+
+  useEffect(() => {
+    const isCountingDown = Boolean(
+      autoPickStatus?.ok &&
+        autoPickStatus.autoPickEnabled &&
+        !autoPickStatus.paused &&
+        !autoPickStatus.blockedByMaxPositions &&
+        autoPickStatus.nextRunAt
+    );
+    if (!isCountingDown) return;
+    setNowTs(Date.now());
+    const id = window.setInterval(() => {
+      setNowTs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [
+    autoPickStatus?.ok,
+    autoPickStatus?.autoPickEnabled,
+    autoPickStatus?.paused,
+    autoPickStatus?.blockedByMaxPositions,
+    autoPickStatus?.nextRunAt,
+  ]);
 
   useEffect(() => {
     let active = true;
@@ -467,6 +516,80 @@ export function DashboardView({
               </button>
             </div>
           </div>
+
+          {autoPickStatus?.ok && (() => {
+            const targetMs = autoPickStatus.nextRunAt ? new Date(autoPickStatus.nextRunAt).getTime() : null;
+            const remainingMs = targetMs !== null && Number.isFinite(targetMs) ? targetMs - nowTs : null;
+            const isDueSoon = remainingMs !== null && remainingMs <= 0;
+            return (
+              <div
+                className="rounded-xl border px-3 py-2 space-y-1"
+                style={{
+                  backgroundColor:
+                    autoPickStatus.autoPickEnabled && !autoPickStatus.paused && !autoPickStatus.blockedByMaxPositions
+                      ? palette.surfaceAccent
+                      : palette.inputBg,
+                  borderColor: palette.border,
+                }}
+              >
+                {autoPickStatus.paused ? (
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: palette.danger }}>
+                    <Clock className="w-3.5 h-3.5 shrink-0" />
+                    <span>Paused — resume trading in Settings to schedule next run.</span>
+                  </div>
+                ) : !autoPickStatus.autoPickEnabled ? (
+                  <div className="flex items-center justify-between gap-2 text-[11px]" style={{ color: palette.textSubtle }}>
+                    <span className="flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5 shrink-0" />
+                      <span>Schedule is off — tap Turn On to start</span>
+                    </span>
+                    {autoPickStatus.autoPickLastRunAt && (
+                      <span className="font-mono shrink-0">Last: {formatRunClock(autoPickStatus.autoPickLastRunAt)}</span>
+                    )}
+                  </div>
+                ) : autoPickStatus.blockedByMaxPositions ? (
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: palette.warning }}>
+                    <Clock className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      Waiting for a position to close ({autoPickStatus.openPositions ?? 0}/{autoPickStatus.maxOpenPositions ?? 5} open)
+                    </span>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="flex items-center gap-1.5 min-w-0" style={{ color: palette.textMuted }}>
+                        <Clock className="w-3.5 h-3.5 shrink-0" style={{ color: palette.primary }} />
+                        <span className="truncate">
+                          Next run:{" "}
+                          <strong className="font-mono" style={{ color: palette.text }}>
+                            {formatRunClock(autoPickStatus.nextRunAt)}
+                          </strong>
+                        </span>
+                      </span>
+                      <span
+                        className="shrink-0 rounded-md px-2 py-0.5 font-mono text-[10px] font-extrabold"
+                        style={{
+                          backgroundColor: isDueSoon ? palette.successBg : palette.surface,
+                          color: isDueSoon ? palette.success : palette.primary,
+                          border: `1px solid ${isDueSoon ? palette.success : palette.primary}`,
+                        }}
+                      >
+                        {remainingMs !== null ? (isDueSoon ? "Starting soon" : `in ${formatCountdown(remainingMs)}`) : "—"}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-[10px]" style={{ color: palette.textSubtle }}>
+                      <span>
+                        {autoPickStatus.autoPickLastRunAt
+                          ? `Last run: ${formatRunClock(autoPickStatus.autoPickLastRunAt)}`
+                          : "First run hasn't executed yet"}
+                      </span>
+                      {isDueSoon && <span>Scheduler checks every 1m</span>}
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })()}
         </div>
       </div>
 
