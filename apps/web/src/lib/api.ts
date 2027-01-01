@@ -1,7 +1,12 @@
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "https://h7nda-3000.aiccloud.online";
 
 function authHeaders() {
-  const token = typeof window !== "undefined" ? localStorage.getItem("token") : "";
+  let token = "";
+  try {
+    token = typeof window !== "undefined" ? localStorage.getItem("token") || "" : "";
+  } catch {
+    token = "";
+  }
   return {
     Authorization: `Bearer ${token}`,
     "Content-Type": "application/json",
@@ -57,17 +62,29 @@ export async function apiDelete(path: string) {
 
 export function getToken() {
   if (typeof window === "undefined") return null;
-  return localStorage.getItem("token");
+  try {
+    return localStorage.getItem("token");
+  } catch {
+    return null;
+  }
 }
 
 export function setToken(token: string) {
   if (typeof window === "undefined") return;
-  localStorage.setItem("token", token);
+  try {
+    localStorage.setItem("token", token);
+  } catch {
+    // ignore
+  }
 }
 
 export function removeToken() {
   if (typeof window === "undefined") return;
-  localStorage.removeItem("token");
+  try {
+    localStorage.removeItem("token");
+  } catch {
+    // ignore
+  }
 }
 
 export { API_URL };

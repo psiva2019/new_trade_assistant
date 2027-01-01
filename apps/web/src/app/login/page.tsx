@@ -10,7 +10,7 @@ const GOOGLE_CLIENT_ID =
   "64201390494-56499f357on65fs18t78shhqvh2g84gi.apps.googleusercontent.com";
 
 const API_URL =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:3000";
+  process.env.NEXT_PUBLIC_API_URL || "https://h7nda-3000.aiccloud.online";
 
 declare global {
   interface Window {
@@ -35,7 +35,7 @@ export default function Login() {
     script.onload = () => setGisReady(true);
     document.head.appendChild(script);
     return () => {
-      document.head.removeChild(script);
+      if (script.parentNode) script.parentNode.removeChild(script);
     };
   }, []);
 

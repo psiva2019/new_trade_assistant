@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useState, useEffect, useCallback, useRef } from "react";
-import { ArrowRight, LogOut, BarChart3, Settings as SettingsIcon, ShieldAlert, RefreshCw, Play, Loader2, Sparkles, Wallet, Clock, ChevronDown, ChevronUp, CandlestickChart } from "lucide-react";
+import { ArrowRight, ArrowDown, LogOut, BarChart3, Settings as SettingsIcon, ShieldAlert, RefreshCw, Play, Loader2, Sparkles, Wallet, Clock, ChevronDown, ChevronUp, CandlestickChart } from "lucide-react";
 import { apiGet, apiPost, apiPut, apiDelete, getToken, removeToken } from "@/lib/api";
 import { GlossyCard } from "@/components/GlossyCard";
 import { GlossyButton } from "@/components/GlossyButton";
@@ -473,19 +473,20 @@ export default function DashboardPage() {
             <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white shadow-sm">
               <BarChart3 className="w-5 h-5" />
             </div>
-            <span className="font-bold text-xl text-gray-800 tracking-tight">Binance Trader</span>
+            <span className="font-bold text-lg md:text-xl text-gray-800 tracking-tight">Binance Trader</span>
           </div>
           <div className="flex items-center gap-3">
             <span className="text-sm text-gray-600 hidden md:inline">{user?.email}</span>
-            <GlossyButton variant="ghost" onClick={handleSignOut}>
-              <LogOut className="w-4 h-4 mr-2" /> Sign out
+            <GlossyButton variant="ghost" onClick={handleSignOut} className="px-3 md:px-4">
+              <LogOut className="w-4 h-4 sm:mr-2" />
+              <span className="hidden sm:inline">Sign out</span>
             </GlossyButton>
           </div>
         </div>
       </header>
 
-      <div className="max-w-7xl mx-auto px-4 py-8">
-        <div className="flex gap-1 mb-8">
+      <div className="max-w-7xl mx-auto px-4 py-5 md:py-8 pb-24 md:pb-8">
+        <div className="hidden md:flex gap-1 mb-8">
           {TABS.map((t) => {
             const Icon = t.icon;
             const active = activeTab === t.key;
@@ -539,6 +540,35 @@ export default function DashboardPage() {
           />
         )}
       </div>
+
+      {/* Mobile-only sticky bottom tab bar (does not affect desktop view) */}
+      <nav
+        aria-label="Primary navigation"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white backdrop-blur-xl border-t border-gray-200 pb-[env(safe-area-inset-bottom)]"
+      >
+        <div className="grid grid-cols-3">
+          {TABS.map((t) => {
+            const Icon = t.icon;
+            const active = activeTab === t.key;
+            return (
+              <button
+                key={t.key}
+                type="button"
+                onClick={() => {
+                  setActiveTab(t.key);
+                  if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
+                }}
+                className={`flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-medium transition ${
+                  active ? "text-blue-600" : "text-gray-500"
+                }`}
+              >
+                <Icon className={`w-5 h-5 ${active ? "stroke-[2.4]" : ""}`} />
+                <span className={active ? "font-semibold" : ""}>{t.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
     </div>
   );
 }
@@ -1562,7 +1592,113 @@ function DashboardContent({
             <RefreshCw className={`w-4 h-4 mr-2 ${isRefreshing ? "animate-spin" : ""}`} /> Refresh
           </GlossyButton>
         </div>
-        <div className="overflow-x-auto">
+        {/* Mobile-only native card list (desktop table unchanged below) */}
+        <div className="md:hidden divide-y divide-gray-100/70">
+          {positions.length === 0 ? (
+            <div className="p-8 text-center text-sm text-gray-500">No open positions</div>
+          ) : (
+            positions.map((p) => {
+              const market = p.market === "FUTURES" ? "FUTURES" : "SPOT";
+              const isOpen = p.status === "open";
+              const displayPnl = isOpen && typeof p.unrealizedPnl === "number" ? p.unrealizedPnl : p.pnl;
+              const chartOpen = Boolean(expandedCharts[p.id]);
+              const chartTestnet = balances?.testnet ?? livePnl?.testnet ?? true;
+              return (
+                <div key={p.id} className={chartOpen ? "bg-blue-50/20" : ""}>
+                  <div className="p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-bold text-gray-800 text-base">{p.symbol}</span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border border-gray-200 ${
+                              market === "FUTURES" ? "bg-blue-50 text-blue-600" : "bg-gray-100 text-gray-600"
+                            }`}
+                          >
+                            {market}
+                            {market === "FUTURES" && p.marginType ? ` · ${p.marginType}` : ""}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 mt-1 text-xs">
+                          <span className={`font-semibold ${sideColor(p.side === "LONG" ? "BUY" : p.side === "SHORT" ? "SELL" : p.side)}`}>
+                            {p.side} {p.leverage ?? 1}x
+                          </span>
+                          <span className="text-gray-400">·</span>
+                          <span className={`font-medium ${p.status === "pending" ? "text-amber-600" : p.status === "canceled" ? "text-gray-400" : statusColor(p.status)}`}>
+                            {p.status}
+                          </span>
+                        </div>
+                      </div>
+                      <div className={`text-right ${pnlColor(displayPnl)}`}>
+                        <div className="font-bold text-sm font-mono">
+                          {displayPnl >= 0 ? "+" : ""}
+                          {displayPnl.toFixed(2)}
+                        </div>
+                        <div className="text-[10px] text-gray-400">
+                          USDT{isOpen && typeof p.unrealizedPct === "number" ? ` · ${p.unrealizedPct >= 0 ? "+" : ""}${p.unrealizedPct.toFixed(2)}%` : ""}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      <div className="rounded-xl bg-gray-50 px-3 py-2 border border-gray-100">
+                        <div className="text-[10px] uppercase text-gray-400">Entry</div>
+                        <div className="font-mono font-semibold text-gray-800">{p.entryPrice.toFixed(4)}</div>
+                      </div>
+                      <div className="rounded-xl bg-gray-50 px-3 py-2 border border-gray-100">
+                        <div className="text-[10px] uppercase text-gray-400">Mark</div>
+                        <div className="font-mono font-semibold text-gray-800">{p.markPrice != null ? p.markPrice.toFixed(4) : "—"}</div>
+                      </div>
+                      <div className="rounded-xl bg-rose-50 px-3 py-2 border border-rose-100">
+                        <div className="flex items-center justify-between text-[10px] uppercase text-rose-500">
+                          <span>SL</span>
+                          {isOpen && p.slPrice !== null && (
+                            <span className={p.slPlaced ? "text-emerald-600 font-bold" : "text-amber-600 font-bold"}>
+                              {p.slPlaced ? "✓" : "⚠"}
+                            </span>
+                          )}
+                        </div>
+                        <div className="font-mono font-semibold text-gray-800">{p.slPrice !== null ? p.slPrice.toFixed(4) : "—"}</div>
+                      </div>
+                      <div className="rounded-xl bg-emerald-50 px-3 py-2 border border-emerald-100">
+                        <div className="flex items-center justify-between text-[10px] uppercase text-emerald-600">
+                          <span>TP</span>
+                          {isOpen && p.tpPrice !== null && (
+                            <span className={p.tpPlaced ? "text-emerald-600 font-bold" : "text-amber-600 font-bold"}>
+                              {p.tpPlaced ? "✓" : "⚠"}
+                            </span>
+                          )}
+                        </div>
+                        <div className="font-mono font-semibold text-gray-800">{p.tpPrice !== null ? p.tpPrice.toFixed(4) : "—"}</div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => toggleChart(p.id)}
+                      aria-expanded={chartOpen}
+                      className={`w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border transition ${
+                        chartOpen
+                          ? "bg-blue-600 text-white border-blue-600 shadow-sm"
+                          : "bg-white text-gray-700 border-gray-200"
+                      }`}
+                    >
+                      <CandlestickChart className="w-4 h-4" />
+                      <span>{chartOpen ? "Hide Chart" : "View Chart (Entry / TP / SL)"}</span>
+                      {chartOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                    </button>
+                  </div>
+
+                  {chartOpen && (
+                    <PositionChart position={p} testnet={chartTestnet} />
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left">
             <thead>
               <tr className="bg-gray-50/50 border-b border-gray-100/50">
@@ -1703,7 +1839,32 @@ function DashboardContent({
             <p className="text-xs text-gray-500 mt-0.5">Snapshot generated on each report interval</p>
           </div>
         </div>
-        <div className="overflow-x-auto">
+        {/* Mobile-only Interval Reports cards */}
+        <div className="md:hidden divide-y divide-gray-100/70">
+          {reports.length === 0 ? (
+            <div className="p-8 text-center text-sm text-gray-500">No reports yet</div>
+          ) : (
+            reports.map((r) => (
+              <div key={r.id} className="p-4 space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-gray-800">{new Date(r.periodStart).toLocaleDateString()}</span>
+                  <span className={`font-mono font-bold ${pnlColor(r.pnl4h)}`}>
+                    {r.pnl4h >= 0 ? "+" : ""}{r.pnl4h.toFixed(2)} USDT
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-gray-600">
+                  <span>Balance: <strong className="font-mono text-gray-800">{r.balance.toFixed(2)}</strong></span>
+                  <span>Open: <strong className="text-gray-800">{r.openPositions}</strong></span>
+                </div>
+                <div className="text-[11px] text-gray-500 truncate">
+                  {r.watchlist.join(", ")} · {new Date(r.createdAt).toLocaleString()}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left">
             <thead>
               <tr className="bg-gray-50/50 border-b border-gray-100/50">
@@ -2396,9 +2557,9 @@ function AgentsTab({
         {showFlowDiagram && (
           <>
             <div className="overflow-x-auto pb-2 mt-5">
-              <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-3 min-w-[780px]">
+              <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-3 lg:min-w-[780px]">
                 {/* Triggers */}
-                <div className="flex flex-col gap-2.5 w-44 shrink-0">
+                <div className="flex flex-col gap-2.5 w-full lg:w-44 shrink-0">
                   <div className="rounded-xl border border-gray-200 bg-blue-50 px-3 py-2 text-xs">
                     <div className="font-semibold text-blue-600">Auto Trigger</div>
                     <div className="text-[11px] text-gray-500">Auto Pick / Schedule</div>
@@ -2410,9 +2571,10 @@ function AgentsTab({
                 </div>
 
                 <ArrowRight className="w-4 h-4 text-gray-400 shrink-0 self-center hidden lg:block" />
+                <ArrowDown className="w-4 h-4 text-gray-400 shrink-0 self-center lg:hidden" />
 
                 {/* Coin Analyser (Auto only) */}
-                <div className="flex-1 min-w-[165px]">
+                <div className="flex-1 lg:min-w-[165px]">
                   <div className="rounded-2xl border-2 border-dashed border-gray-200 p-1.5 bg-gray-50/50">
                     <div className="text-[10px] font-semibold uppercase tracking-wider text-blue-600 px-1.5 pb-1">
                       Auto only (skipped on manual)
@@ -2422,24 +2584,27 @@ function AgentsTab({
                 </div>
 
                 <ArrowRight className="w-4 h-4 text-gray-400 shrink-0 self-center hidden lg:block" />
+                <ArrowDown className="w-4 h-4 text-gray-400 shrink-0 self-center lg:hidden" />
 
                 {/* Parallel TA + Sentiment */}
-                <div className="flex-1 flex flex-col gap-2.5 min-w-[190px]">
+                <div className="flex-1 flex flex-col gap-2.5 lg:min-w-[190px]">
                   {renderNodeCard(flowNodes[1])}
                   {renderNodeCard(flowNodes[2])}
                 </div>
 
                 <ArrowRight className="w-4 h-4 text-gray-400 shrink-0 self-center hidden lg:block" />
+                <ArrowDown className="w-4 h-4 text-gray-400 shrink-0 self-center lg:hidden" />
 
                 {/* Super */}
-                <div className="flex-1 min-w-[175px]">
+                <div className="flex-1 lg:min-w-[175px]">
                   {renderNodeCard(flowNodes[3])}
                 </div>
 
                 <ArrowRight className="w-4 h-4 text-gray-400 shrink-0 self-center hidden lg:block" />
+                <ArrowDown className="w-4 h-4 text-gray-400 shrink-0 self-center lg:hidden" />
 
                 {/* Execution */}
-                <div className="flex-1 min-w-[175px]">
+                <div className="flex-1 lg:min-w-[175px]">
                   {renderNodeCard(flowNodes[4])}
                 </div>
               </div>

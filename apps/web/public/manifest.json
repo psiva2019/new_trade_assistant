@@ -1,0 +1,18 @@
+{
+  "name": "Binance Trader",
+  "short_name": "Trader",
+  "description": "Multi-agent crypto trading & analysis dashboard",
+  "start_url": "/dashboard",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#070b14",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "/icon.png",
+      "sizes": "1024x1024",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

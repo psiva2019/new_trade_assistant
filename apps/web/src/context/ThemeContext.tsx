@@ -16,16 +16,24 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setTheme] = useState<Theme>("light");
 
   useEffect(() => {
-    const savedTheme = localStorage.getItem("app-theme");
-    const nextTheme: Theme = savedTheme === "black" ? "black" : "light";
-    setTheme(nextTheme);
-    document.documentElement.classList.toggle("dark", nextTheme === "black");
+    try {
+      const savedTheme = localStorage.getItem("app-theme");
+      const nextTheme: Theme = savedTheme === "black" ? "black" : "light";
+      setTheme(nextTheme);
+      document.documentElement.classList.toggle("dark", nextTheme === "black");
+    } catch {
+      // Ignore storage access errors in Safari Private Browsing
+    }
   }, []);
 
   const toggleTheme = () => {
     const nextTheme = theme === "black" ? "light" : "black";
     setTheme(nextTheme);
-    localStorage.setItem("app-theme", nextTheme);
+    try {
+      localStorage.setItem("app-theme", nextTheme);
+    } catch {
+      // ignore
+    }
     document.documentElement.classList.toggle("dark", nextTheme === "black");
   };
 
@@ -52,10 +60,10 @@ function ThemeToggle({ theme, onToggle }: { theme: Theme; onToggle: () => void }
       onClick={onToggle}
       aria-label={isBlack ? "Switch to light theme" : "Switch to black theme"}
       aria-pressed={isBlack}
-      className="theme-toggle fixed bottom-5 right-5 z-50 flex items-center gap-2 rounded-full border px-4 py-3 text-sm font-semibold shadow-xl backdrop-blur-xl transition hover:scale-105"
+      className="theme-toggle fixed bottom-20 right-4 md:bottom-5 md:right-5 z-50 flex items-center gap-2 rounded-full border px-3 py-2.5 md:px-4 md:py-3 text-sm font-semibold shadow-xl backdrop-blur-xl transition hover:scale-105"
     >
       {isBlack ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-      {isBlack ? "Light theme" : "Black theme"}
+      <span className="hidden md:inline">{isBlack ? "Light theme" : "Black theme"}</span>
     </button>
   );
 }
