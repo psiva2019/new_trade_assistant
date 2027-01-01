@@ -15,6 +15,7 @@ import {
 } from "recharts";
 import { RefreshCw, Loader2, CandlestickChart, TrendingUp, AlertTriangle, CheckCircle2 } from "lucide-react";
 import { apiGet } from "@/lib/api";
+import { useTheme } from "@/context/ThemeContext";
 
 export interface ChartPosition {
   id: string;
@@ -58,7 +59,6 @@ interface CandlePoint {
   low: number;
   close: number;
   volume: number;
-  // Bar range [low, high] so Recharts allocates proper slot width and Y scale
   wickRange: [number, number];
   isUp: boolean;
 }
@@ -86,42 +86,44 @@ function fmtTimeLabel(ts: number, interval: Timeframe): string {
 }
 
 /** Custom candlestick shape rendered inside Recharts Bar using its yAxis scale bounds. */
-function CandleShape(props: any) {
-  const { x, y, width, height, payload } = props;
-  if (!payload || typeof x !== "number" || typeof y !== "number" || typeof height !== "number") {
-    return null;
-  }
-  const { open, high, low, close, isUp } = payload as CandlePoint;
-  const range = high - low;
-  const color = isUp ? "#10b981" : "#f43f5e";
-  const centerX = x + width / 2;
+function makeCandleShape(upColor: string, downColor: string) {
+  return function CandleShape(props: any) {
+    const { x, y, width, height, payload } = props;
+    if (!payload || typeof x !== "number" || typeof y !== "number" || typeof height !== "number") {
+      return null;
+    }
+    const { open, high, low, close, isUp } = payload as CandlePoint;
+    const range = high - low;
+    const color = isUp ? upColor : downColor;
+    const centerX = x + width / 2;
 
-  if (range <= 0 || height <= 0) {
-    return <line x1={x + 1} x2={x + width - 1} y1={y} y2={y} stroke={color} strokeWidth={1.5} />;
-  }
+    if (range <= 0 || height <= 0) {
+      return <line x1={x + 1} x2={x + width - 1} y1={y} y2={y} stroke={color} strokeWidth={1.5} />;
+    }
 
-  const priceToY = (p: number) => y + ((high - p) / range) * height;
-  const bodyTop = priceToY(Math.max(open, close));
-  const bodyBottom = priceToY(Math.min(open, close));
-  const bodyHeight = Math.max(2, bodyBottom - bodyTop);
-  const bodyWidth = Math.max(2, Math.min(width * 0.72, 12));
+    const priceToY = (p: number) => y + ((high - p) / range) * height;
+    const bodyTop = priceToY(Math.max(open, close));
+    const bodyBottom = priceToY(Math.min(open, close));
+    const bodyHeight = Math.max(2, bodyBottom - bodyTop);
+    const bodyWidth = Math.max(2, Math.min(width * 0.72, 10));
 
-  return (
-    <g>
-      <line x1={centerX} x2={centerX} y1={y} y2={y + height} stroke={color} strokeWidth={1.2} />
-      <rect
-        x={centerX - bodyWidth / 2}
-        y={bodyTop}
-        width={bodyWidth}
-        height={bodyHeight}
-        rx={1}
-        fill={color}
-        fillOpacity={isUp ? 0.9 : 0.95}
-        stroke={color}
-        strokeWidth={0.6}
-      />
-    </g>
-  );
+    return (
+      <g>
+        <line x1={centerX} x2={centerX} y1={y} y2={y + height} stroke={color} strokeWidth={1.2} />
+        <rect
+          x={centerX - bodyWidth / 2}
+          y={bodyTop}
+          width={bodyWidth}
+          height={bodyHeight}
+          rx={1}
+          fill={color}
+          fillOpacity={0.95}
+          stroke={color}
+          strokeWidth={0.6}
+        />
+      </g>
+    );
+  };
 }
 
 export function PositionChart({
@@ -131,6 +133,7 @@ export function PositionChart({
   position: ChartPosition;
   testnet?: boolean;
 }) {
+  const { palette, isDark } = useTheme();
   const [interval, setInterval] = useState<Timeframe>("1h");
   const [chartStyle, setChartStyle] = useState<"candles" | "area">("candles");
   const [candles, setCandles] = useState<CandlePoint[]>([]);
@@ -142,12 +145,23 @@ export function PositionChart({
   const isOpen = position.status === "open";
   const isPending = position.status === "pending";
 
+  const upColor = palette.success;
+  const downColor = palette.danger;
+  const entryColor = isDark ? "#60a5fa" : "#2563eb";
+  const liveLineColor = isDark ? "#a5b4fc" : "#4f46e5";
+  const gridColor = isDark ? "rgba(148,163,184,0.14)" : "rgba(148,163,184,0.28)";
+  const axisTextColor = palette.textSubtle;
+  const axisLineColor = isDark ? "rgba(148,163,184,0.22)" : "rgba(148,163,184,0.35)";
+  const chartCanvasBg = isDark ? "#070b14" : "#ffffff";
+
+  const candleShape = useMemo(() => makeCandleShape(upColor, downColor), [upColor, downColor]);
+
   const fetchKlines = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const mode = testnet ? "testnet" : "live";
-      const limit = interval === "5m" ? 96 : 80;
+      const limit = interval === "5m" ? 60 : 56;
       const res = (await apiGet(
         `/api/binance/klines/${encodeURIComponent(position.symbol)}?interval=${interval}&limit=${limit}&mode=${mode}&market=${market}`
       )) as { ok: boolean; klines?: RawKline[]; error?: string };
@@ -190,7 +204,6 @@ export function PositionChart({
       ? position.markPrice
       : lastClose;
 
-  // Always include entry, TP, SL, livePrice, and candle extremes inside Y domain so levels are never clipped
   const yDomain = useMemo<[number, number]>(() => {
     const values: number[] = [];
     for (const c of candles) {
@@ -209,7 +222,6 @@ export function PositionChart({
     return [Math.max(0, minVal - pad), maxVal + pad];
   }, [candles, position.entryPrice, position.slPrice, position.tpPrice, livePrice]);
 
-  // Distance & R:R calculations
   const entry = position.entryPrice;
   const sl = position.slPrice;
   const tp = position.tpPrice;
@@ -229,7 +241,6 @@ export function PositionChart({
       ? Math.abs(tp - entry) / Math.abs(entry - sl)
       : null;
 
-  // Normalized 0..100 progress bar between SL (0%) and TP (100%)
   const progress = useMemo(() => {
     if (sl === null || tp === null || sl === tp) return null;
     const span = tp - sl;
@@ -253,28 +264,41 @@ export function PositionChart({
     if (!d) return null;
     const deltaPct = pctFromEntry(d.close);
     return (
-      <div className="rounded-xl border border-gray-200 bg-white/95 backdrop-blur-md shadow-lg px-3 py-2 text-[11px] text-gray-700 min-w-[170px]">
-        <div className="font-semibold text-gray-800 border-b border-gray-100 pb-1 mb-1">
+      <div
+        className="rounded-xl px-3 py-2 text-[11px] min-w-[160px] shadow-xl border"
+        style={{
+          backgroundColor: isDark ? "rgba(15, 23, 42, 0.96)" : "rgba(255, 255, 255, 0.96)",
+          borderColor: palette.border,
+          color: palette.text,
+        }}
+      >
+        <div
+          className="font-semibold pb-1 mb-1 border-b"
+          style={{ borderColor: palette.border, color: palette.text }}
+        >
           {new Date(d.time).toLocaleString()}
         </div>
         <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 font-mono">
-          <span className="text-gray-400">O:</span>
+          <span style={{ color: palette.textSubtle }}>O:</span>
           <span className="text-right">{fmtPrice(d.open)}</span>
-          <span className="text-gray-400">H:</span>
-          <span className="text-right text-emerald-600">{fmtPrice(d.high)}</span>
-          <span className="text-gray-400">L:</span>
-          <span className="text-right text-rose-600">{fmtPrice(d.low)}</span>
-          <span className="text-gray-400">C:</span>
-          <span className={`text-right font-semibold ${d.isUp ? "text-emerald-600" : "text-rose-600"}`}>
+          <span style={{ color: palette.textSubtle }}>H:</span>
+          <span className="text-right" style={{ color: upColor }}>{fmtPrice(d.high)}</span>
+          <span style={{ color: palette.textSubtle }}>L:</span>
+          <span className="text-right" style={{ color: downColor }}>{fmtPrice(d.low)}</span>
+          <span style={{ color: palette.textSubtle }}>C:</span>
+          <span className="text-right font-semibold" style={{ color: d.isUp ? upColor : downColor }}>
             {fmtPrice(d.close)}
           </span>
-          <span className="text-gray-400">Vol:</span>
+          <span style={{ color: palette.textSubtle }}>Vol:</span>
           <span className="text-right">{d.volume.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span>
         </div>
         {deltaPct !== null && (
-          <div className="mt-1.5 pt-1 border-t border-gray-100 flex items-center justify-between">
-            <span className="text-gray-400">vs Entry:</span>
-            <span className={`font-semibold font-mono ${deltaPct >= 0 ? "text-emerald-600" : "text-rose-600"}`}>
+          <div
+            className="mt-1.5 pt-1 border-t flex items-center justify-between"
+            style={{ borderColor: palette.border }}
+          >
+            <span style={{ color: palette.textSubtle }}>vs Entry:</span>
+            <span className="font-semibold font-mono" style={{ color: deltaPct >= 0 ? upColor : downColor }}>
               {deltaPct >= 0 ? "+" : ""}
               {deltaPct.toFixed(2)}%
             </span>
@@ -285,94 +309,75 @@ export function PositionChart({
   };
 
   return (
-    <div className="bg-white/70 border-t border-gray-100 p-4 space-y-3">
-      {/* Header & Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="font-bold text-sm text-gray-800">{position.symbol}</span>
-          <span
-            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border border-gray-200 ${
-              market === "FUTURES" ? "bg-blue-50 text-blue-600" : "bg-gray-100 text-gray-600"
-            }`}
-          >
-            {market}
-            {market === "FUTURES" && position.marginType ? ` · ${position.marginType}` : ""}
-          </span>
-          <span
-            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-              isShort ? "bg-rose-50 text-rose-600" : "bg-emerald-50 text-emerald-600"
-            }`}
-          >
-            {position.side} {position.leverage ?? 1}x
-          </span>
-          <span
-            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-              isPending
-                ? "bg-amber-50 text-amber-700"
-                : isOpen
-                  ? "bg-blue-50 text-blue-600"
-                  : "bg-gray-100 text-gray-500"
-            }`}
-          >
-            {position.status.toUpperCase()}
-          </span>
+    <div
+      className="border-t p-3 space-y-2.5 min-w-0 overflow-hidden"
+      style={{ backgroundColor: palette.surface, borderColor: palette.border }}
+    >
+      {/* Top Controls Row */}
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex items-center gap-1.5 flex-wrap">
           {rrRatio !== null && (
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-gray-100 text-gray-700">
+            <span
+              className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border"
+              style={{
+                backgroundColor: palette.surfaceAlt,
+                borderColor: palette.border,
+                color: palette.textMuted,
+              }}
+            >
               R:R 1:{rrRatio.toFixed(2)}
             </span>
           )}
+          <span
+            className="px-2 py-0.5 rounded-full text-[10px] font-bold"
+            style={{
+              backgroundColor: isPending ? palette.warningBg : isOpen ? palette.surfaceAccent : palette.surfaceAlt,
+              color: isPending ? palette.warning : isOpen ? palette.primary : palette.textSubtle,
+            }}
+          >
+            {position.status.toUpperCase()}
+          </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {/* Style toggle */}
-          <div className="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-0.5">
+        <div className="flex items-center gap-1.5">
+          <div
+            className="inline-flex rounded-lg border p-0.5"
+            style={{ backgroundColor: palette.inputBg, borderColor: palette.border }}
+          >
             <button
               type="button"
               onClick={() => setChartStyle("candles")}
-              className={`px-2 py-1 rounded-md text-[11px] font-medium flex items-center gap-1 transition ${
-                chartStyle === "candles"
-                  ? "bg-white text-blue-600 shadow-sm"
-                  : "text-gray-500 hover:text-gray-800"
-              }`}
+              className="px-2 py-1 rounded-md text-[10px] font-bold flex items-center gap-1 transition"
+              style={{
+                backgroundColor: chartStyle === "candles" ? palette.primary : "transparent",
+                color: chartStyle === "candles" ? "#ffffff" : palette.textSubtle,
+              }}
             >
-              <CandlestickChart className="w-3.5 h-3.5" /> Candles
+              <CandlestickChart className="w-3 h-3" /> Candles
             </button>
             <button
               type="button"
               onClick={() => setChartStyle("area")}
-              className={`px-2 py-1 rounded-md text-[11px] font-medium flex items-center gap-1 transition ${
-                chartStyle === "area"
-                  ? "bg-white text-blue-600 shadow-sm"
-                  : "text-gray-500 hover:text-gray-800"
-              }`}
+              className="px-2 py-1 rounded-md text-[10px] font-bold flex items-center gap-1 transition"
+              style={{
+                backgroundColor: chartStyle === "area" ? palette.primary : "transparent",
+                color: chartStyle === "area" ? "#ffffff" : palette.textSubtle,
+              }}
             >
-              <TrendingUp className="w-3.5 h-3.5" /> Line
+              <TrendingUp className="w-3 h-3" /> Line
             </button>
-          </div>
-
-          {/* Timeframes */}
-          <div className="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-0.5">
-            {TIMEFRAMES.map((tf) => (
-              <button
-                key={tf}
-                type="button"
-                onClick={() => setInterval(tf)}
-                className={`px-2 py-1 rounded-md text-[11px] font-mono font-medium transition ${
-                  interval === tf
-                    ? "bg-white text-blue-600 shadow-sm"
-                    : "text-gray-500 hover:text-gray-800"
-                }`}
-              >
-                {tf}
-              </button>
-            ))}
           </div>
 
           <button
             type="button"
             onClick={() => void fetchKlines()}
             disabled={loading}
-            className="p-1.5 rounded-lg border border-gray-200 bg-white text-gray-600 hover:text-blue-600 transition disabled:opacity-50"
+            className="p-1.5 rounded-lg border transition disabled:opacity-50"
+            style={{
+              backgroundColor: palette.surfaceAlt,
+              borderColor: palette.border,
+              color: palette.textMuted,
+            }}
             title="Refresh chart"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -380,103 +385,150 @@ export function PositionChart({
         </div>
       </div>
 
-      {/* Entry / TP / SL Intimation Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
-        <div className="rounded-xl border border-rose-200/70 bg-rose-50 px-3 py-2">
-          <div className="flex items-center justify-between text-[10px] font-semibold uppercase text-rose-600">
+      {/* Timeframe selector row */}
+      <div
+        className="grid grid-cols-5 rounded-xl border p-0.5 gap-0.5"
+        style={{ backgroundColor: palette.inputBg, borderColor: palette.border }}
+      >
+        {TIMEFRAMES.map((tf) => {
+          const active = interval === tf;
+          return (
+            <button
+              key={tf}
+              type="button"
+              onClick={() => setInterval(tf)}
+              className="py-1.5 rounded-lg text-[11px] font-mono font-bold transition"
+              style={{
+                backgroundColor: active ? palette.surfaceAccent : "transparent",
+                color: active ? palette.primary : palette.textSubtle,
+                borderWidth: active ? 1 : 0,
+                borderColor: active ? palette.primary : "transparent",
+              }}
+            >
+              {tf}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Entry / TP / SL / Live 2x2 Intimation Grid */}
+      <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+        <div
+          className="rounded-xl border px-2.5 py-2"
+          style={{ backgroundColor: palette.dangerBg, borderColor: isDark ? "rgba(251,113,133,0.3)" : "rgba(225,29,72,0.22)" }}
+        >
+          <div className="flex items-center justify-between text-[9px] font-bold uppercase tracking-wide" style={{ color: downColor }}>
             <span>Stop Loss (SL)</span>
             {isOpen && sl !== null && (
               position.slPlaced ? (
-                <span className="inline-flex items-center gap-0.5 text-emerald-600">
-                  <CheckCircle2 className="w-3 h-3" /> Set
+                <span className="inline-flex items-center gap-0.5" style={{ color: upColor }}>
+                  <CheckCircle2 className="w-2.5 h-2.5" /> Set
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-0.5 text-amber-600">
-                  <AlertTriangle className="w-3 h-3" /> Missing
+                <span className="inline-flex items-center gap-0.5" style={{ color: palette.warning }}>
+                  <AlertTriangle className="w-2.5 h-2.5" /> Missing
                 </span>
               )
             )}
           </div>
-          <div className="font-mono font-bold text-gray-800 mt-0.5">
+          <div className="font-mono font-bold mt-0.5 truncate" style={{ color: palette.text }}>
             {fmtPrice(sl)}
             {slPct !== null && (
-              <span className="ml-1.5 text-[11px] font-normal text-rose-600">
-                ({slPct >= 0 ? "+" : ""}{slPct.toFixed(2)}%)
+              <span className="ml-1 text-[10px] font-normal" style={{ color: downColor }}>
+                ({slPct >= 0 ? "+" : ""}{slPct.toFixed(1)}%)
               </span>
             )}
           </div>
         </div>
 
-        <div className="rounded-xl border border-blue-200/70 bg-blue-50 px-3 py-2">
-          <div className="text-[10px] font-semibold uppercase text-blue-600">
-            {isPending ? "Limit Entry (Pending)" : "Entry Price"}
-          </div>
-          <div className="font-mono font-bold text-gray-800 mt-0.5">{fmtPrice(entry)}</div>
-        </div>
-
-        <div className="rounded-xl border border-gray-200 bg-gray-50 px-3 py-2">
-          <div className="text-[10px] font-semibold uppercase text-gray-500">
-            {isOpen ? "Live Price & PnL" : "Current Price"}
-          </div>
-          <div className="font-mono font-bold text-gray-800 mt-0.5 flex items-baseline gap-1.5">
-            <span>{fmtPrice(livePrice)}</span>
-            {livePct !== null && (
-              <span className={`text-[11px] font-semibold ${livePct >= 0 ? "text-emerald-600" : "text-rose-600"}`}>
-                {livePct >= 0 ? "+" : ""}{livePct.toFixed(2)}%
-              </span>
-            )}
-            <span className={`text-[10px] font-medium ml-auto ${displayPnl >= 0 ? "text-emerald-600" : "text-rose-600"}`}>
-              {displayPnl >= 0 ? "+" : ""}{displayPnl.toFixed(2)} USDT
-            </span>
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-emerald-200/70 bg-emerald-50 px-3 py-2">
-          <div className="flex items-center justify-between text-[10px] font-semibold uppercase text-emerald-600">
+        <div
+          className="rounded-xl border px-2.5 py-2"
+          style={{ backgroundColor: palette.successBg, borderColor: isDark ? "rgba(52,211,153,0.3)" : "rgba(5,150,105,0.22)" }}
+        >
+          <div className="flex items-center justify-between text-[9px] font-bold uppercase tracking-wide" style={{ color: upColor }}>
             <span>Take Profit (TP)</span>
             {isOpen && tp !== null && (
               position.tpPlaced ? (
-                <span className="inline-flex items-center gap-0.5 text-emerald-600">
-                  <CheckCircle2 className="w-3 h-3" /> Set
+                <span className="inline-flex items-center gap-0.5" style={{ color: upColor }}>
+                  <CheckCircle2 className="w-2.5 h-2.5" /> Set
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-0.5 text-amber-600">
-                  <AlertTriangle className="w-3 h-3" /> Missing
+                <span className="inline-flex items-center gap-0.5" style={{ color: palette.warning }}>
+                  <AlertTriangle className="w-2.5 h-2.5" /> Missing
                 </span>
               )
             )}
           </div>
-          <div className="font-mono font-bold text-gray-800 mt-0.5">
+          <div className="font-mono font-bold mt-0.5 truncate" style={{ color: palette.text }}>
             {fmtPrice(tp)}
             {tpPct !== null && (
-              <span className="ml-1.5 text-[11px] font-normal text-emerald-600">
-                ({tpPct >= 0 ? "+" : ""}{tpPct.toFixed(2)}%)
+              <span className="ml-1 text-[10px] font-normal" style={{ color: upColor }}>
+                ({tpPct >= 0 ? "+" : ""}{tpPct.toFixed(1)}%)
               </span>
             )}
+          </div>
+        </div>
+
+        <div
+          className="rounded-xl border px-2.5 py-2"
+          style={{ backgroundColor: palette.surfaceAccent, borderColor: isDark ? "rgba(59,130,246,0.35)" : "rgba(37,99,235,0.22)" }}
+        >
+          <div className="text-[9px] font-bold uppercase tracking-wide" style={{ color: palette.primary }}>
+            {isPending ? "Limit Entry" : "Entry Price"}
+          </div>
+          <div className="font-mono font-bold mt-0.5 truncate" style={{ color: palette.text }}>
+            {fmtPrice(entry)}
+          </div>
+        </div>
+
+        <div
+          className="rounded-xl border px-2.5 py-2"
+          style={{ backgroundColor: palette.surfaceAlt, borderColor: palette.border }}
+        >
+          <div className="text-[9px] font-bold uppercase tracking-wide" style={{ color: palette.textSubtle }}>
+            Live &amp; PnL
+          </div>
+          <div className="font-mono font-bold mt-0.5 flex items-baseline gap-1 min-w-0">
+            <span className="truncate" style={{ color: palette.text }}>{fmtPrice(livePrice)}</span>
+            <span
+              className="text-[10px] font-semibold ml-auto shrink-0"
+              style={{ color: displayPnl >= 0 ? upColor : downColor }}
+            >
+              {displayPnl >= 0 ? "+" : ""}{displayPnl.toFixed(2)}
+            </span>
           </div>
         </div>
       </div>
 
-      {/* Visual SL <-> Entry <-> Live <-> TP Progress Gauge */}
+      {/* SL <-> Entry <-> Live <-> TP Progress Gauge */}
       {progress && (
-        <div className="px-1">
-          <div className="relative h-2 rounded-full bg-gradient-to-r from-rose-200 via-blue-100 to-emerald-200 overflow-visible">
-            {/* Entry marker */}
+        <div className="px-0.5">
+          <div
+            className="relative h-2 rounded-full overflow-visible"
+            style={{
+              background: isDark
+                ? "linear-gradient(90deg, rgba(251,113,133,0.45) 0%, rgba(59,130,246,0.4) 50%, rgba(52,211,153,0.45) 100%)"
+                : "linear-gradient(90deg, #fecdd3 0%, #dbeafe 50%, #a7f3d0 100%)",
+            }}
+          >
             <div
-              className="absolute top-[-3px] w-0.5 h-3.5 bg-blue-600 rounded-full"
-              style={{ left: `${progress.entryPos}%` }}
+              className="absolute top-[-3px] w-0.5 h-3.5 rounded-full"
+              style={{ left: `${progress.entryPos}%`, backgroundColor: entryColor }}
               title={`Entry: ${fmtPrice(entry)}`}
             />
-            {/* Live price marker */}
             {progress.currentPos !== null && (
               <div
-                className="absolute top-[-4px] w-3 h-3 -ml-1.5 rounded-full bg-gray-900 border-2 border-white shadow"
-                style={{ left: `${progress.currentPos}%` }}
+                className="absolute top-[-4px] w-3 h-3 -ml-1.5 rounded-full border-2 shadow"
+                style={{
+                  left: `${progress.currentPos}%`,
+                  backgroundColor: isDark ? "#f8fafc" : "#0f172a",
+                  borderColor: isDark ? "#0f172a" : "#ffffff",
+                }}
                 title={`Current: ${fmtPrice(livePrice)}`}
               />
             )}
           </div>
-          <div className="flex justify-between text-[10px] text-gray-500 mt-1 font-mono">
+          <div className="flex justify-between text-[9px] mt-1 font-mono" style={{ color: palette.textSubtle }}>
             <span>SL {fmtPrice(sl)}</span>
             <span>Entry {fmtPrice(entry)}</span>
             <span>TP {fmtPrice(tp)}</span>
@@ -484,76 +536,98 @@ export function PositionChart({
         </div>
       )}
 
-      {/* Warnings / S/R Reasoning */}
+      {/* Warnings / S/R Plan */}
       {isOpen && position.protectionError && (!position.slPlaced || !position.tpPlaced) && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800 flex items-start gap-2">
-          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
-          <span>
-            <strong>Exchange SL/TP warning:</strong> {position.protectionError}
+        <div
+          className="rounded-xl border px-2.5 py-2 text-[11px] flex items-start gap-2"
+          style={{
+            backgroundColor: palette.warningBg,
+            borderColor: isDark ? "rgba(251,191,36,0.35)" : "rgba(217,119,6,0.28)",
+            color: palette.warning,
+          }}
+        >
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+          <span className="leading-snug">
+            <strong>SL/TP warning:</strong> {position.protectionError}
           </span>
         </div>
       )}
       {position.srNote && (
-        <div className="text-[11px] text-gray-500 bg-gray-50 rounded-xl px-3 py-1.5 border border-gray-100">
-          <strong className="text-gray-700">S/R Plan:</strong> {position.srNote}
+        <div
+          className="text-[11px] rounded-xl px-2.5 py-1.5 border leading-snug"
+          style={{
+            backgroundColor: palette.inputBg,
+            borderColor: palette.border,
+            color: palette.textMuted,
+          }}
+        >
+          <strong style={{ color: palette.text }}>S/R Plan:</strong> {position.srNote}
         </div>
       )}
 
-      {/* Interactive Chart Area */}
-      <div className="h-[320px] w-full rounded-2xl border border-gray-200 bg-white/80 p-2">
+      {/* Interactive Recharts Canvas */}
+      <div
+        className="h-[260px] w-full rounded-2xl border p-1.5 overflow-hidden"
+        style={{ backgroundColor: chartCanvasBg, borderColor: palette.border }}
+      >
         {loading && candles.length === 0 ? (
-          <div className="h-full flex items-center justify-center gap-2 text-xs text-gray-500">
-            <Loader2 className="w-4 h-4 animate-spin text-blue-600" /> Loading {position.symbol} ({interval}) chart...
+          <div className="h-full flex items-center justify-center gap-2 text-xs" style={{ color: palette.textSubtle }}>
+            <Loader2 className="w-4 h-4 animate-spin" style={{ color: palette.primary }} />
+            Loading {position.symbol} ({interval})...
           </div>
         ) : error ? (
-          <div className="h-full flex flex-col items-center justify-center gap-2 text-xs text-rose-600">
-            <span>{error}</span>
+          <div className="h-full flex flex-col items-center justify-center gap-2 text-xs" style={{ color: downColor }}>
+            <span className="text-center px-3">{error}</span>
             <button
               type="button"
               onClick={() => void fetchKlines()}
-              className="px-3 py-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700"
+              className="px-3 py-1.5 rounded-lg border font-semibold"
+              style={{
+                backgroundColor: palette.dangerBg,
+                borderColor: palette.danger,
+                color: palette.danger,
+              }}
             >
               Retry
             </button>
           </div>
         ) : (
           <ResponsiveContainer width="100%" height="100%">
-            <ComposedChart data={candles} margin={{ top: 14, right: 86, left: 4, bottom: 4 }}>
+            <ComposedChart data={candles} margin={{ top: 12, right: 6, left: 0, bottom: 2 }}>
               <defs>
                 <linearGradient id={`priceGrad-${position.id}`} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.28} />
-                  <stop offset="95%" stopColor="#3b82f6" stopOpacity={0.02} />
+                  <stop offset="5%" stopColor={palette.primary} stopOpacity={isDark ? 0.36 : 0.25} />
+                  <stop offset="95%" stopColor={palette.primary} stopOpacity={0.02} />
                 </linearGradient>
               </defs>
 
-              <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.22)" />
+              <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
 
               <XAxis
                 dataKey="label"
-                tick={{ fontSize: 10, fill: "#64748b" }}
-                minTickGap={28}
-                axisLine={{ stroke: "rgba(148,163,184,0.3)" }}
+                tick={{ fontSize: 9, fill: axisTextColor }}
+                minTickGap={32}
+                axisLine={{ stroke: axisLineColor }}
                 tickLine={false}
               />
               <YAxis
                 orientation="right"
                 domain={yDomain}
-                tick={{ fontSize: 10, fill: "#64748b" }}
+                tick={{ fontSize: 9, fill: axisTextColor }}
                 tickFormatter={(v) => fmtPrice(Number(v))}
-                width={74}
+                width={58}
                 axisLine={false}
                 tickLine={false}
               />
 
-              <Tooltip content={renderTooltip} cursor={{ stroke: "#94a3b8", strokeDasharray: "4 4" }} />
+              <Tooltip content={renderTooltip} cursor={{ stroke: palette.textSubtle, strokeDasharray: "4 4" }} />
 
-              {/* Profit (TP) & Risk (SL) shaded zones */}
               {tpZone && (
                 <ReferenceArea
                   y1={tpZone[0]}
                   y2={tpZone[1]}
-                  fill="#10b981"
-                  fillOpacity={0.09}
+                  fill={upColor}
+                  fillOpacity={isDark ? 0.14 : 0.09}
                   ifOverflow="extendDomain"
                 />
               )}
@@ -561,44 +635,42 @@ export function PositionChart({
                 <ReferenceArea
                   y1={slZone[0]}
                   y2={slZone[1]}
-                  fill="#f43f5e"
-                  fillOpacity={0.09}
+                  fill={downColor}
+                  fillOpacity={isDark ? 0.14 : 0.09}
                   ifOverflow="extendDomain"
                 />
               )}
 
-              {/* Price series */}
               {chartStyle === "candles" ? (
                 <Bar
                   dataKey="wickRange"
-                  shape={<CandleShape />}
+                  shape={candleShape}
                   isAnimationActive={false}
                 />
               ) : (
                 <Area
                   type="monotone"
                   dataKey="close"
-                  stroke="#3b82f6"
+                  stroke={palette.primary}
                   strokeWidth={2}
                   fill={`url(#priceGrad-${position.id})`}
                   dot={false}
-                  activeDot={{ r: 4, strokeWidth: 2, stroke: "#fff", fill: "#3b82f6" }}
+                  activeDot={{ r: 4, strokeWidth: 2, stroke: chartCanvasBg, fill: palette.primary }}
                   isAnimationActive={false}
                 />
               )}
 
-              {/* Entry, TP, SL, and Live Mark horizontal intimation lines */}
               {entry > 0 && (
                 <ReferenceLine
                   y={entry}
-                  stroke="#2563eb"
-                  strokeWidth={1.8}
-                  strokeDasharray="6 3"
+                  stroke={entryColor}
+                  strokeWidth={1.6}
+                  strokeDasharray="5 3"
                   label={{
                     value: `ENTRY ${fmtPrice(entry)}`,
                     position: "insideTopLeft",
-                    fill: "#1d4ed8",
-                    fontSize: 10,
+                    fill: entryColor,
+                    fontSize: 9,
                     fontWeight: 700,
                   }}
                 />
@@ -607,14 +679,14 @@ export function PositionChart({
               {tp !== null && tp > 0 && (
                 <ReferenceLine
                   y={tp}
-                  stroke="#059669"
-                  strokeWidth={1.8}
-                  strokeDasharray="5 3"
+                  stroke={upColor}
+                  strokeWidth={1.6}
+                  strokeDasharray="4 3"
                   label={{
                     value: `TP ${fmtPrice(tp)}${tpPct !== null ? ` (${tpPct >= 0 ? "+" : ""}${tpPct.toFixed(1)}%)` : ""}${isOpen ? (position.tpPlaced ? " ✓" : " ⚠") : ""}`,
                     position: "insideTopLeft",
-                    fill: "#047857",
-                    fontSize: 10,
+                    fill: upColor,
+                    fontSize: 9,
                     fontWeight: 700,
                   }}
                 />
@@ -623,14 +695,14 @@ export function PositionChart({
               {sl !== null && sl > 0 && (
                 <ReferenceLine
                   y={sl}
-                  stroke="#e11d48"
-                  strokeWidth={1.8}
-                  strokeDasharray="5 3"
+                  stroke={downColor}
+                  strokeWidth={1.6}
+                  strokeDasharray="4 3"
                   label={{
                     value: `SL ${fmtPrice(sl)}${slPct !== null ? ` (${slPct >= 0 ? "+" : ""}${slPct.toFixed(1)}%)` : ""}${isOpen ? (position.slPlaced ? " ✓" : " ⚠") : ""}`,
                     position: "insideBottomLeft",
-                    fill: "#be123c",
-                    fontSize: 10,
+                    fill: downColor,
+                    fontSize: 9,
                     fontWeight: 700,
                   }}
                 />
@@ -639,16 +711,9 @@ export function PositionChart({
               {livePrice !== null && livePrice > 0 && (
                 <ReferenceLine
                   y={livePrice}
-                  stroke="#4f46e5"
-                  strokeWidth={1.2}
+                  stroke={liveLineColor}
+                  strokeWidth={1.1}
                   strokeDasharray="2 2"
-                  label={{
-                    value: `NOW ${fmtPrice(livePrice)}`,
-                    position: "right",
-                    fill: "#4338ca",
-                    fontSize: 10,
-                    fontWeight: 600,
-                  }}
                 />
               )}
             </ComposedChart>

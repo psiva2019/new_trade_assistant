@@ -1,0 +1,1280 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { CandlestickChart, ChevronDown, ChevronUp, Loader2, RefreshCw, Search, X } from "lucide-react";
+import type { Palette } from "@/lib/theme";
+import { apiDelete, apiGet, apiPost } from "@/lib/api";
+import { PositionChart } from "@/components/PositionChart";
+import {
+  AGENT_LABELS,
+  type ActiveRun,
+  type AutoPickStatus,
+  type BinanceBalances,
+  type BinancePnl,
+  type Decision,
+  type DecisionRun,
+  DEFAULT_USDT_SYMBOLS,
+  fmtCost,
+  fmtPrice,
+  fmtTokens,
+  fmtUsdt,
+  isDecisionError,
+  isOrderTakenRun,
+  MODEL_SUGGESTIONS,
+  type Position,
+  type Report,
+} from "./types";
+
+interface Props {
+  palette: Palette;
+  decisions: Decision[];
+  decisionRuns: DecisionRun[];
+  positions: Position[];
+  reports: Report[];
+  balances: BinanceBalances | null;
+  livePnl: BinancePnl | null;
+  autoPickStatus: AutoPickStatus | null;
+  refreshing: boolean;
+  hasRunningRuns: boolean;
+  onRefresh: (opts?: { silent?: boolean; forceBalances?: boolean }) => void;
+  onRunQueued: (run: ActiveRun) => void;
+  onClearDecisionsLocal: () => void;
+  onAutoPickUpdated: (status: AutoPickStatus) => void;
+}
+
+const MODES = ["", "SPOT", "FUTURES", "BOTH"] as const;
+
+export function DashboardView({
+  palette,
+  decisions,
+  decisionRuns,
+  positions,
+  reports,
+  balances,
+  livePnl,
+  autoPickStatus,
+  refreshing,
+  hasRunningRuns,
+  onRefresh,
+  onRunQueued,
+  onClearDecisionsLocal,
+  onAutoPickUpdated,
+}: Props) {
+  const [symbols, setSymbols] = useState<string[]>(DEFAULT_USDT_SYMBOLS);
+  const [symbolsLive, setSymbolsLive] = useState(false);
+  const [selectedSymbol, setSelectedSymbol] = useState("BTCUSDT");
+  const [symbolModalOpen, setSymbolModalOpen] = useState(false);
+  const [symbolQuery, setSymbolQuery] = useState("");
+  const [selectedMode, setSelectedMode] = useState<"" | "SPOT" | "FUTURES" | "BOTH">("");
+  const [modelOverride, setModelOverride] = useState("");
+  const [fallbackOverride, setFallbackOverride] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<{ text: string; isError?: boolean } | null>(null);
+  const [intervalInput, setIntervalInput] = useState("10");
+  const [savingSchedule, setSavingSchedule] = useState(false);
+  const [selectedStep, setSelectedStep] = useState<Decision | null>(null);
+  const [showPrompt, setShowPrompt] = useState(false);
+  const [expandedCharts, setExpandedCharts] = useState<Record<string, boolean>>({});
+
+  const toggleChart = (id: string) =>
+    setExpandedCharts((prev) => ({ ...prev, [id]: !prev[id] }));
+
+  useEffect(() => {
+    let active = true;
+    apiGet("/api/binance/symbols")
+      .then((res: any) => {
+        if (!active || !Array.isArray(res?.symbols) || res.symbols.length === 0) return;
+        setSymbols(res.symbols);
+        setSymbolsLive(res.source === "binance" || res.source === "cache");
+        setSelectedSymbol((prev) => (res.symbols.includes(prev) ? prev : res.symbols[0]));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (autoPickStatus?.ok && typeof autoPickStatus.autoPickIntervalMins === "number") {
+      setIntervalInput(String(autoPickStatus.autoPickIntervalMins));
+    }
+  }, [autoPickStatus?.ok, autoPickStatus?.autoPickIntervalMins]);
+
+  const filteredSymbols = useMemo(() => {
+    const q = symbolQuery.trim().toUpperCase();
+    return q ? symbols.filter((s) => s.includes(q)) : symbols;
+  }, [symbols, symbolQuery]);
+
+  const effectiveMode = selectedMode || balances?.binanceMode || "SPOT";
+  const totalPnl =
+    livePnl?.ok && typeof livePnl.totalNetPnl === "number"
+      ? livePnl.totalNetPnl
+      : positions.reduce((acc, p) => acc + (Number.isFinite(p.pnl) ? p.pnl : 0), 0);
+
+  const sideColor = (side: string) =>
+    side === "BUY" || side === "LONG"
+      ? palette.success
+      : side === "SELL" || side === "SHORT"
+        ? palette.danger
+        : palette.textMuted;
+
+  const triggerManual = async () => {
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const res = await apiPost("/api/analyze", {
+        symbol: selectedSymbol,
+        interval: "1h",
+        ...(selectedMode ? { binanceMode: selectedMode } : {}),
+        ...(modelOverride.trim() ? { model: modelOverride.trim() } : {}),
+        ...(fallbackOverride.trim() ? { fallbackModel: fallbackOverride.trim() } : {}),
+      });
+      if (res.runId) {
+        onRunQueued({
+          runId: res.runId,
+          symbol: res.symbol ?? selectedSymbol,
+          mode: "manual",
+          model: res.model ?? null,
+          fallbackModel: res.fallbackModel ?? null,
+          startedAt: Date.now(),
+        });
+      }
+      setStatusMsg({
+        text: `Queued ${res.symbol ?? selectedSymbol}${res.binanceMode ? ` · ${res.binanceMode}` : ""}${res.model ? ` · ${res.model}` : ""}`,
+      });
+      onRefresh({ silent: true });
+    } catch (err: any) {
+      setStatusMsg({ text: err?.message ?? "Analyze failed", isError: true });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const triggerAuto = async () => {
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const res = await apiPost("/api/analyze/auto", {
+        interval: "1h",
+        ...(selectedMode ? { binanceMode: selectedMode } : {}),
+        ...(modelOverride.trim() ? { model: modelOverride.trim() } : {}),
+        ...(fallbackOverride.trim() ? { fallbackModel: fallbackOverride.trim() } : {}),
+      });
+      if (res.runId) {
+        onRunQueued({
+          runId: res.runId,
+          symbol: "AUTO PICK",
+          mode: "auto",
+          model: res.model ?? null,
+          fallbackModel: res.fallbackModel ?? null,
+          startedAt: Date.now(),
+        });
+      }
+      setStatusMsg({
+        text: `Auto Pick queued (Coin Analyser selecting USDT pair)${res.binanceMode ? ` · ${res.binanceMode}` : ""}`,
+      });
+      onRefresh({ silent: true });
+    } catch (err: any) {
+      setStatusMsg({ text: err?.message ?? "Auto Pick failed", isError: true });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveSchedule = async (enabled: boolean) => {
+    const mins = Math.floor(Number(intervalInput));
+    if (!Number.isFinite(mins) || mins < 1 || mins > 1440) {
+      setStatusMsg({ text: "Enter an interval between 1 and 1440 minutes.", isError: true });
+      return;
+    }
+    setSavingSchedule(true);
+    try {
+      const updated = (await apiPost("/api/settings/auto-pick", {
+        enabled,
+        intervalMins: mins,
+      })) as AutoPickStatus;
+      onAutoPickUpdated(updated);
+    } catch (err: any) {
+      setStatusMsg({ text: err?.message ?? "Could not update schedule", isError: true });
+    } finally {
+      setSavingSchedule(false);
+    }
+  };
+
+  const confirmClearDecisions = async () => {
+    if (!window.confirm("Clear all decision traces? This cannot be undone.")) return;
+    try {
+      await apiDelete("/api/decisions");
+      onClearDecisionsLocal();
+      onRefresh({ silent: true });
+    } catch (err: any) {
+      setStatusMsg({ text: err?.message ?? "Failed to clear decisions", isError: true });
+    }
+  };
+
+  const visibleRuns = decisionRuns.filter((r) => r.isRunning || isOrderTakenRun(r));
+  const chartTestnet = balances?.testnet ?? livePnl?.testnet ?? true;
+
+  return (
+    <div className="p-3.5 space-y-3">
+      {/* Run Agent Analysis Card */}
+      <div
+        className="rounded-[18px] border p-3.5 space-y-2.5"
+        style={{ backgroundColor: palette.surface, borderColor: palette.border }}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
+            Run Agent Analysis
+          </h2>
+          <span className="text-[11px] shrink-0" style={{ color: palette.textSubtle }}>
+            {symbols.length} USDT {symbolsLive ? "live" : "default"}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-[1fr_1.45fr] gap-2">
+          <button
+            type="button"
+            onClick={() => setSymbolModalOpen(true)}
+            className="rounded-[10px] border px-2.5 py-2 text-left min-w-0"
+            style={{ backgroundColor: palette.inputBg, borderColor: palette.border }}
+          >
+            <div className="text-[9px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
+              Coin (USDT)
+            </div>
+            <div className="text-[14px] font-bold truncate mt-0.5" style={{ color: palette.text }}>
+              {selectedSymbol} ▾
+            </div>
+          </button>
+
+          <div className="min-w-0">
+            <div className="text-[9px] font-bold uppercase tracking-wider mb-1" style={{ color: palette.textSubtle }}>
+              Mode
+            </div>
+            <div
+              className="grid grid-cols-4 rounded-[10px] border p-[2px] gap-[2px]"
+              style={{ backgroundColor: palette.surfaceAlt, borderColor: palette.border }}
+            >
+              {MODES.map((m) => {
+                const active = selectedMode === m;
+                const label = m === "" ? "Def" : m === "FUTURES" ? "FUT" : m;
+                return (
+                  <button
+                    key={m || "default"}
+                    type="button"
+                    onClick={() => setSelectedMode(m)}
+                    className="py-2 rounded-[8px] text-[10px] font-bold transition"
+                    style={{
+                      backgroundColor: active ? palette.primary : "transparent",
+                      color: active ? "#ffffff" : palette.textMuted,
+                    }}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        <p className="text-[11px] leading-snug" style={{ color: palette.textSubtle }}>
+          Routing ({effectiveMode}):{" "}
+          {effectiveMode === "FUTURES"
+            ? "BUY → Futures LONG · SELL → Futures SHORT"
+            : effectiveMode === "BOTH"
+              ? "BUY → Spot LONG · SELL → Futures SHORT"
+              : "BUY → Spot LONG · SELL closes Spot LONG"}
+        </p>
+
+        <div className="grid grid-cols-2 gap-2">
+          <div className="min-w-0">
+            <label
+              className="block text-[9px] font-bold uppercase tracking-wider mb-1"
+              style={{ color: palette.textSubtle }}
+            >
+              Model (optional)
+            </label>
+            <input
+              type="text"
+              value={modelOverride}
+              onChange={(e) => setModelOverride(e.target.value)}
+              placeholder="Default"
+              autoCapitalize="none"
+              autoCorrect="off"
+              className="w-full rounded-[10px] border px-2.5 py-2 text-[13px] outline-none"
+              style={{
+                backgroundColor: palette.inputBg,
+                borderColor: palette.border,
+                color: palette.text,
+              }}
+            />
+          </div>
+          <div className="min-w-0">
+            <label
+              className="block text-[9px] font-bold uppercase tracking-wider mb-1"
+              style={{ color: palette.textSubtle }}
+            >
+              Fallback (optional)
+            </label>
+            <input
+              type="text"
+              value={fallbackOverride}
+              onChange={(e) => setFallbackOverride(e.target.value)}
+              placeholder="Default"
+              autoCapitalize="none"
+              autoCorrect="off"
+              className="w-full rounded-[10px] border px-2.5 py-2 text-[13px] outline-none"
+              style={{
+                backgroundColor: palette.inputBg,
+                borderColor: palette.border,
+                color: palette.text,
+              }}
+            />
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+          {MODEL_SUGGESTIONS.map((m) => {
+            const active = modelOverride === m;
+            return (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setModelOverride(active ? "" : m)}
+                className="shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-medium transition"
+                style={{
+                  backgroundColor: active ? palette.surfaceAccent : palette.surfaceAlt,
+                  borderColor: active ? palette.primary : palette.border,
+                  color: active ? palette.primary : palette.textMuted,
+                }}
+              >
+                {m}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={triggerManual}
+            disabled={busy}
+            className="rounded-xl py-3 text-[14px] font-bold text-white transition active:scale-[0.98] disabled:opacity-60"
+            style={{ backgroundColor: palette.primary }}
+          >
+            {busy ? "Queueing…" : "▶ Analyze"}
+          </button>
+          <button
+            type="button"
+            onClick={triggerAuto}
+            disabled={busy}
+            className="rounded-xl border py-3 text-[14px] font-bold transition active:scale-[0.98] disabled:opacity-60"
+            style={{
+              backgroundColor: palette.surfaceAlt,
+              borderColor: palette.border,
+              color: palette.text,
+            }}
+          >
+            ✦ Auto Pick
+          </button>
+        </div>
+
+        {statusMsg && (
+          <div
+            className="text-[12px] font-semibold leading-snug"
+            style={{ color: statusMsg.isError ? palette.danger : palette.success }}
+          >
+            {statusMsg.text}
+          </div>
+        )}
+
+        {/* Auto-Pick Scheduler Strip */}
+        <div className="border-t pt-2.5 space-y-2" style={{ borderColor: palette.border }}>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-bold" style={{ color: palette.text }}>
+              Auto-Pick Schedule
+            </span>
+            {autoPickStatus?.ok ? (
+              autoPickStatus.paused ? (
+                <span className="text-[11px] font-bold" style={{ color: palette.danger }}>
+                  Paused
+                </span>
+              ) : !autoPickStatus.autoPickEnabled ? (
+                <span className="text-[11px]" style={{ color: palette.textSubtle }}>
+                  Off · {autoPickStatus.openPositions ?? 0}/{autoPickStatus.maxOpenPositions ?? 5} open
+                </span>
+              ) : autoPickStatus.blockedByMaxPositions ? (
+                <span className="text-[11px] font-bold" style={{ color: palette.warning }}>
+                  Waiting ({autoPickStatus.openPositions}/{autoPickStatus.maxOpenPositions} max)
+                </span>
+              ) : (
+                <span className="text-[11px] font-bold" style={{ color: palette.success }}>
+                  Active · {autoPickStatus.autoPickIntervalMins}m · {autoPickStatus.openPositions ?? 0}/{autoPickStatus.maxOpenPositions ?? 5}
+                </span>
+              )
+            ) : (
+              <span className="text-[11px]" style={{ color: palette.textSubtle }}>
+                Not configured
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[12px]" style={{ color: palette.textMuted }}>
+                Every
+              </span>
+              <input
+                type="number"
+                value={intervalInput}
+                onChange={(e) => setIntervalInput(e.target.value)}
+                className="w-16 rounded-lg border py-1.5 text-center text-[13px] font-bold outline-none"
+                style={{
+                  backgroundColor: palette.inputBg,
+                  borderColor: palette.border,
+                  color: palette.text,
+                }}
+              />
+              <span className="text-[12px]" style={{ color: palette.textMuted }}>
+                min
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={savingSchedule || !autoPickStatus?.ok}
+                onClick={() => saveSchedule(Boolean(autoPickStatus?.autoPickEnabled))}
+                className="rounded-[9px] border px-3 py-1.5 text-[12px] font-semibold disabled:opacity-50"
+                style={{
+                  backgroundColor: palette.surfaceAlt,
+                  borderColor: palette.border,
+                  color: palette.text,
+                }}
+              >
+                Save
+              </button>
+              <button
+                type="button"
+                disabled={savingSchedule || !autoPickStatus?.ok}
+                onClick={() => saveSchedule(!autoPickStatus?.autoPickEnabled)}
+                className="rounded-[9px] border px-3 py-1.5 text-[12px] font-bold disabled:opacity-50"
+                style={{
+                  backgroundColor: autoPickStatus?.autoPickEnabled ? palette.surfaceAlt : palette.primary,
+                  borderColor: autoPickStatus?.autoPickEnabled ? palette.border : palette.primary,
+                  color: autoPickStatus?.autoPickEnabled ? palette.text : "#ffffff",
+                }}
+              >
+                {autoPickStatus?.autoPickEnabled ? "Turn Off" : "Turn On"}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 2x2 Summary KPIs */}
+      <div className="grid grid-cols-2 gap-2">
+        <div
+          className="rounded-[14px] border p-3 min-w-0"
+          style={{ backgroundColor: palette.surface, borderColor: palette.border }}
+        >
+          <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
+            Open Positions
+          </div>
+          <div className="text-[20px] font-extrabold mt-1" style={{ color: palette.text }}>
+            {positions.filter((p) => p.status === "open").length}
+          </div>
+        </div>
+
+        <div
+          className="rounded-[14px] border p-3 min-w-0"
+          style={{ backgroundColor: palette.surface, borderColor: palette.border }}
+        >
+          <div className="text-[10px] font-bold uppercase tracking-wider truncate" style={{ color: palette.textSubtle }}>
+            {livePnl?.ok ? "Net PnL (Binance)" : "Net PnL"}
+          </div>
+          <div
+            className="text-[20px] font-extrabold mt-1 font-mono truncate"
+            style={{ color: totalPnl >= 0 ? palette.success : palette.danger }}
+          >
+            {totalPnl >= 0 ? "+" : ""}
+            {totalPnl.toFixed(2)}
+          </div>
+          {livePnl?.ok && livePnl.realized && (
+            <div className="text-[9px] mt-0.5 truncate" style={{ color: palette.textSubtle }}>
+              24h {livePnl.realized.today24h >= 0 ? "+" : ""}
+              {livePnl.realized.today24h.toFixed(2)} · uPnL {(livePnl.unrealizedPnl ?? 0) >= 0 ? "+" : ""}
+              {(livePnl.unrealizedPnl ?? 0).toFixed(2)}
+            </div>
+          )}
+        </div>
+
+        <div
+          className="rounded-[14px] border p-3 min-w-0"
+          style={{ backgroundColor: palette.surface, borderColor: palette.border }}
+        >
+          <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
+            Decisions
+          </div>
+          <div className="text-[20px] font-extrabold mt-1" style={{ color: palette.text }}>
+            {decisions.length}
+          </div>
+        </div>
+
+        <div
+          className="rounded-[14px] border p-3 min-w-0"
+          style={{ backgroundColor: palette.surface, borderColor: palette.border }}
+        >
+          <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
+            Total Avail.
+          </div>
+          <div className="text-[20px] font-extrabold mt-1 font-mono truncate" style={{ color: palette.text }}>
+            {balances?.totalAvailable != null ? balances.totalAvailable.toFixed(2) : "—"}
+          </div>
+        </div>
+      </div>
+
+      {/* Live Binance Balances */}
+      <div
+        className="rounded-[18px] border p-3.5 space-y-2.5"
+        style={{ backgroundColor: palette.surface, borderColor: palette.border }}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
+              Binance Balance (USDT)
+            </h2>
+            {balances?.binanceMode && (
+              <div className="text-[11px]" style={{ color: palette.textSubtle }}>
+                {balances.binanceMode} · {balances.testnet ? "Testnet" : "Mainnet"}
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => onRefresh({ silent: true, forceBalances: true })}
+            className="shrink-0 flex items-center gap-1 rounded-[9px] border px-2.5 py-1.5 text-[11px] font-semibold transition active:scale-95"
+            style={{
+              backgroundColor: palette.surfaceAlt,
+              borderColor: palette.border,
+              color: palette.text,
+            }}
+          >
+            <RefreshCw className={`w-3 h-3 ${refreshing ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <div
+            className="rounded-xl border p-2.5 min-w-0"
+            style={{ backgroundColor: palette.surfaceAlt, borderColor: palette.border }}
+          >
+            <div className="text-[9px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
+              Spot
+            </div>
+            <div className="text-[13px] font-bold font-mono mt-0.5 truncate" style={{ color: palette.text }}>
+              {fmtUsdt(balances?.spot?.available)}
+            </div>
+            <div
+              className="text-[10px] mt-0.5 truncate"
+              style={{ color: balances?.spotError ? palette.danger : palette.textSubtle }}
+            >
+              {balances?.spot
+                ? `Total ${balances.spot.total.toFixed(2)} · Lock ${balances.spot.locked.toFixed(2)}`
+                : balances?.spotError ?? "—"}
+            </div>
+          </div>
+
+          <div
+            className="rounded-xl border p-2.5 min-w-0"
+            style={{ backgroundColor: palette.surfaceAlt, borderColor: palette.border }}
+          >
+            <div className="text-[9px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
+              Futures
+            </div>
+            <div className="text-[13px] font-bold font-mono mt-0.5 truncate" style={{ color: palette.text }}>
+              {fmtUsdt(balances?.futures?.available)}
+            </div>
+            <div
+              className="text-[10px] mt-0.5 truncate"
+              style={{ color: balances?.futuresError ? palette.danger : palette.textSubtle }}
+            >
+              {balances?.futures
+                ? `Wallet ${balances.futures.walletBalance.toFixed(2)} · uPnL ${balances.futures.unrealizedPnl >= 0 ? "+" : ""}${balances.futures.unrealizedPnl.toFixed(2)}`
+                : balances?.futuresError ?? "—"}
+            </div>
+          </div>
+        </div>
+
+        <div
+          className="rounded-xl border p-3"
+          style={{ backgroundColor: palette.surfaceAccent, borderColor: palette.border }}
+        >
+          <div className="text-[9px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
+            Total Available (Spot + Futures)
+          </div>
+          <div className="text-[19px] font-extrabold font-mono mt-0.5" style={{ color: palette.text }}>
+            {fmtUsdt(balances?.totalAvailable)}
+          </div>
+          <div className="text-[11px] mt-0.5" style={{ color: palette.textMuted }}>
+            Total Balance: {fmtUsdt(balances?.totalBalance)}
+          </div>
+        </div>
+
+        {livePnl?.ok && livePnl.realized && (
+          <div className="border-t pt-2.5 space-y-2" style={{ borderColor: palette.border }}>
+            <div className="flex items-center justify-between">
+              <span className="text-[9px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
+                Live Binance PnL
+              </span>
+              <span className="text-[10px] font-bold" style={{ color: palette.success }}>
+                {livePnl.source === "binance" ? "Binance Live" : livePnl.source === "binance+db" ? "Binance + DB" : "DB"}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              <div
+                className="rounded-xl border p-2 min-w-0"
+                style={{ backgroundColor: palette.surfaceAlt, borderColor: palette.border }}
+              >
+                <div className="text-[9px] font-bold uppercase" style={{ color: palette.textSubtle }}>
+                  Open uPnL
+                </div>
+                <div
+                  className="text-[12px] font-extrabold font-mono mt-0.5 truncate"
+                  style={{ color: (livePnl.unrealizedPnl ?? 0) >= 0 ? palette.success : palette.danger }}
+                >
+                  {(livePnl.unrealizedPnl ?? 0) >= 0 ? "+" : ""}
+                  {(livePnl.unrealizedPnl ?? 0).toFixed(2)}
+                </div>
+              </div>
+              <div
+                className="rounded-xl border p-2 min-w-0"
+                style={{ backgroundColor: palette.surfaceAlt, borderColor: palette.border }}
+              >
+                <div className="text-[9px] font-bold uppercase" style={{ color: palette.textSubtle }}>
+                  7d Realized
+                </div>
+                <div
+                  className="text-[12px] font-extrabold font-mono mt-0.5 truncate"
+                  style={{ color: livePnl.realized.days7 >= 0 ? palette.success : palette.danger }}
+                >
+                  {livePnl.realized.days7 >= 0 ? "+" : ""}
+                  {livePnl.realized.days7.toFixed(2)}
+                </div>
+              </div>
+              <div
+                className="rounded-xl border p-2 min-w-0"
+                style={{ backgroundColor: palette.surfaceAlt, borderColor: palette.border }}
+              >
+                <div className="text-[9px] font-bold uppercase" style={{ color: palette.textSubtle }}>
+                  30d Realized
+                </div>
+                <div
+                  className="text-[12px] font-extrabold font-mono mt-0.5 truncate"
+                  style={{ color: livePnl.realized.days30 >= 0 ? palette.success : palette.danger }}
+                >
+                  {livePnl.realized.days30 >= 0 ? "+" : ""}
+                  {livePnl.realized.days30.toFixed(2)}
+                </div>
+              </div>
+            </div>
+            <div className="text-[10px]" style={{ color: palette.textSubtle }}>
+              Fees+Funding (30d):{" "}
+              {(
+                livePnl.realized.futures.fees30d +
+                livePnl.realized.futures.funding30d +
+                livePnl.realized.spot.fees30d
+              ).toFixed(2)}{" "}
+              USDT
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Recent Decisions */}
+      <div
+        className="rounded-[18px] border p-3.5 space-y-2.5"
+        style={{ backgroundColor: palette.surface, borderColor: palette.border }}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <h2 className="text-[16px] font-extrabold truncate" style={{ color: palette.text }}>
+              Recent Decisions
+            </h2>
+            {hasRunningRuns ? (
+              <span
+                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold shrink-0"
+                style={{ backgroundColor: palette.surfaceAccent, color: palette.primary }}
+              >
+                <Loader2 className="w-2.5 h-2.5 animate-spin" /> Running
+              </span>
+            ) : (
+              <span
+                className="rounded-full px-2 py-0.5 text-[10px] font-bold shrink-0"
+                style={{ backgroundColor: palette.successBg, color: palette.success }}
+              >
+                ● Live
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={confirmClearDecisions}
+            className="text-[12px] font-semibold shrink-0"
+            style={{ color: palette.danger }}
+          >
+            Clear All
+          </button>
+        </div>
+
+        {visibleRuns.length === 0 ? (
+          <p className="text-[13px] text-center py-4" style={{ color: palette.textSubtle }}>
+            No executed orders yet. Check Agents tab to inspect HOLD / skipped runs.
+          </p>
+        ) : (
+          <div className="space-y-2.5">
+            {visibleRuns.map((run) => {
+              const flowAgents: string[] = [
+                ...(run.isAuto || run.steps.scanner ? ["scanner"] : []),
+                "ta",
+                "sentiment",
+                "super",
+                ...(run.steps.execution || run.awaitingExecution ? ["execution"] : []),
+              ];
+              const superStep = run.steps.super;
+              return (
+                <div
+                  key={run.key}
+                  className="rounded-xl border p-3"
+                  style={{
+                    backgroundColor: run.hasError
+                      ? palette.dangerBg
+                      : run.isRunning
+                        ? palette.surfaceAccent
+                        : palette.surfaceAlt,
+                    borderColor: palette.border,
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {run.isRunning && (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" style={{ color: palette.primary }} />
+                      )}
+                      <span className="text-[14px] font-extrabold truncate" style={{ color: palette.text }}>
+                        {run.symbol}
+                      </span>
+                      {run.isAuto && (
+                        <span
+                          className="text-[9px] font-extrabold px-1.5 py-0.5 rounded-md shrink-0"
+                          style={{ backgroundColor: palette.surfaceAccent, color: palette.primary }}
+                        >
+                          AUTO
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[11px] shrink-0" style={{ color: palette.textSubtle }}>
+                      {new Date(run.latestAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                    </span>
+                  </div>
+
+                  {run.models.length > 0 && (
+                    <div className="text-[10px] mt-0.5 truncate" style={{ color: palette.textSubtle }}>
+                      model: {run.models.join(" → ")}
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar mt-2 pb-0.5">
+                    {flowAgents.map((agentKey, idx) => {
+                      const step = run.steps[agentKey];
+                      const errFlag = step ? isDecisionError(step) : false;
+                      return (
+                        <div key={agentKey} className="flex items-center gap-1.5 shrink-0">
+                          {idx > 0 && (
+                            <span className="text-[11px]" style={{ color: palette.textSubtle }}>
+                              →
+                            </span>
+                          )}
+                          {step ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowPrompt(false);
+                                setSelectedStep(step);
+                              }}
+                              className="rounded-lg border px-2 py-1 text-left transition active:scale-95"
+                              style={{
+                                backgroundColor: errFlag ? palette.dangerBg : palette.surface,
+                                borderColor: errFlag ? palette.danger : palette.border,
+                              }}
+                            >
+                              <div className="text-[9px] font-bold" style={{ color: palette.textSubtle }}>
+                                {AGENT_LABELS[agentKey] ?? agentKey}
+                              </div>
+                              <div className="flex items-center gap-1">
+                                <span
+                                  className="text-[11px] font-extrabold"
+                                  style={{
+                                    color: agentKey === "scanner" ? palette.primary : sideColor(step.side),
+                                  }}
+                                >
+                                  {agentKey === "scanner" ? step.symbol : step.side}
+                                </span>
+                                <span className="text-[10px]" style={{ color: palette.textMuted }}>
+                                  {step.confidence.toFixed(2)}
+                                </span>
+                              </div>
+                            </button>
+                          ) : run.isRunning ? (
+                            <div
+                              className="rounded-lg border px-2 py-1.5 flex items-center gap-1"
+                              style={{ backgroundColor: palette.surfaceAccent, borderColor: palette.primary }}
+                            >
+                              <Loader2 className="w-3 h-3 animate-spin" style={{ color: palette.primary }} />
+                              <span className="text-[10px] font-bold" style={{ color: palette.primary }}>
+                                {AGENT_LABELS[agentKey] ?? agentKey}
+                              </span>
+                            </div>
+                          ) : (
+                            <div
+                              className="rounded-lg border px-2 py-1.5 text-[10px]"
+                              style={{
+                                backgroundColor: palette.surface,
+                                borderColor: palette.border,
+                                color: palette.textSubtle,
+                              }}
+                            >
+                              {AGENT_LABELS[agentKey] ?? agentKey}: —
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {superStep && (
+                    <div className="flex items-center justify-between mt-2 text-[11px]">
+                      <span style={{ color: palette.textMuted }}>
+                        Final:{" "}
+                        <strong style={{ color: sideColor(superStep.side) }}>
+                          {superStep.side} ({superStep.confidence.toFixed(2)})
+                        </strong>
+                        {run.executed ? " ✅" : ""}
+                      </span>
+                      <span className="text-[10px] font-semibold" style={{ color: palette.primary }}>
+                        Tap pill for details
+                      </span>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Positions (with Foldable Black-Theme Chart!) */}
+      <div
+        className="rounded-[18px] border p-3.5 space-y-2.5"
+        style={{ backgroundColor: palette.surface, borderColor: palette.border }}
+      >
+        <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
+          Positions
+        </h2>
+
+        {positions.length === 0 ? (
+          <p className="text-[13px] text-center py-4" style={{ color: palette.textSubtle }}>
+            No open positions
+          </p>
+        ) : (
+          <div className="space-y-2.5">
+            {positions.map((p) => {
+              const market = p.market === "FUTURES" ? "FUTURES" : "SPOT";
+              const isOpen = p.status === "open";
+              const displayPnl = isOpen && typeof p.unrealizedPnl === "number" ? p.unrealizedPnl : p.pnl;
+              const chartOpen = Boolean(expandedCharts[p.id]);
+              return (
+                <div
+                  key={p.id}
+                  className="rounded-xl border overflow-hidden"
+                  style={{ backgroundColor: palette.surfaceAlt, borderColor: chartOpen ? palette.primary : palette.border }}
+                >
+                  <div className="p-3 space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[15px] font-extrabold" style={{ color: palette.text }}>
+                            {p.symbol}
+                          </span>
+                          <span
+                            className="text-[9px] font-extrabold px-1.5 py-0.5 rounded-md"
+                            style={{
+                              backgroundColor: market === "FUTURES" ? palette.surfaceAccent : palette.surface,
+                              color: market === "FUTURES" ? palette.primary : palette.textMuted,
+                            }}
+                          >
+                            {market}
+                            {market === "FUTURES" && p.marginType ? ` · ${p.marginType}` : ""}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 mt-0.5 text-[11px]">
+                          <span className="font-bold" style={{ color: sideColor(p.side) }}>
+                            {p.side} {p.leverage ?? 1}x
+                          </span>
+                          <span style={{ color: palette.textSubtle }}>·</span>
+                          <span
+                            className="font-semibold"
+                            style={{
+                              color:
+                                p.status === "pending"
+                                  ? palette.warning
+                                  : isOpen
+                                    ? palette.primary
+                                    : palette.textSubtle,
+                            }}
+                          >
+                            {p.status}
+                          </span>
+                          <span style={{ color: palette.textSubtle }}>·</span>
+                          <span className="font-mono" style={{ color: palette.textSubtle }}>
+                            Qty {p.quantity.toFixed(4)}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        <div
+                          className="text-[14px] font-extrabold font-mono"
+                          style={{ color: displayPnl >= 0 ? palette.success : palette.danger }}
+                        >
+                          {displayPnl >= 0 ? "+" : ""}
+                          {displayPnl.toFixed(2)}
+                        </div>
+                        <div
+                          className="text-[10px] font-mono"
+                          style={{
+                            color:
+                              isOpen && typeof p.unrealizedPct === "number"
+                                ? p.unrealizedPct >= 0
+                                  ? palette.success
+                                  : palette.danger
+                                : palette.textSubtle,
+                          }}
+                        >
+                          {isOpen && typeof p.unrealizedPct === "number"
+                            ? `${p.unrealizedPct >= 0 ? "+" : ""}${p.unrealizedPct.toFixed(2)}%`
+                            : "USDT"}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                      <div
+                        className="rounded-lg border px-2.5 py-1.5 min-w-0"
+                        style={{ backgroundColor: palette.surface, borderColor: palette.border }}
+                      >
+                        <div className="text-[9px] font-bold uppercase" style={{ color: palette.textSubtle }}>
+                          Entry
+                        </div>
+                        <div className="font-mono font-bold truncate" style={{ color: palette.text }}>
+                          {fmtPrice(p.entryPrice)}
+                        </div>
+                      </div>
+                      <div
+                        className="rounded-lg border px-2.5 py-1.5 min-w-0"
+                        style={{ backgroundColor: palette.surface, borderColor: palette.border }}
+                      >
+                        <div className="text-[9px] font-bold uppercase" style={{ color: palette.textSubtle }}>
+                          Mark
+                        </div>
+                        <div className="font-mono font-bold truncate" style={{ color: palette.text }}>
+                          {fmtPrice(p.markPrice)}
+                        </div>
+                      </div>
+                      <div
+                        className="rounded-lg border px-2.5 py-1.5 min-w-0"
+                        style={{ backgroundColor: palette.dangerBg, borderColor: palette.border }}
+                      >
+                        <div className="flex items-center justify-between text-[9px] font-bold uppercase" style={{ color: palette.danger }}>
+                          <span>SL</span>
+                          {isOpen && p.slPrice !== null && (
+                            <span style={{ color: p.slPlaced ? palette.success : palette.warning }}>
+                              {p.slPlaced ? "✓" : "⚠"}
+                            </span>
+                          )}
+                        </div>
+                        <div className="font-mono font-bold truncate" style={{ color: palette.text }}>
+                          {fmtPrice(p.slPrice)}
+                        </div>
+                      </div>
+                      <div
+                        className="rounded-lg border px-2.5 py-1.5 min-w-0"
+                        style={{ backgroundColor: palette.successBg, borderColor: palette.border }}
+                      >
+                        <div className="flex items-center justify-between text-[9px] font-bold uppercase" style={{ color: palette.success }}>
+                          <span>TP</span>
+                          {isOpen && p.tpPrice !== null && (
+                            <span style={{ color: p.tpPlaced ? palette.success : palette.warning }}>
+                              {p.tpPlaced ? "✓" : "⚠"}
+                            </span>
+                          )}
+                        </div>
+                        <div className="font-mono font-bold truncate" style={{ color: palette.text }}>
+                          {fmtPrice(p.tpPrice)}
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => toggleChart(p.id)}
+                      aria-expanded={chartOpen}
+                      className="w-full flex items-center justify-center gap-1.5 rounded-xl border py-2 text-[12px] font-bold transition active:scale-[0.99]"
+                      style={{
+                        backgroundColor: chartOpen ? palette.primary : palette.surface,
+                        borderColor: chartOpen ? palette.primary : palette.border,
+                        color: chartOpen ? "#ffffff" : palette.text,
+                      }}
+                    >
+                      <CandlestickChart className="w-4 h-4" />
+                      <span>{chartOpen ? "Hide Chart" : "View Chart (Entry / TP / SL)"}</span>
+                      {chartOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                    </button>
+                  </div>
+
+                  {chartOpen && <PositionChart position={p} testnet={chartTestnet} />}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Interval Reports */}
+      <div
+        className="rounded-[18px] border p-3.5 space-y-2.5"
+        style={{ backgroundColor: palette.surface, borderColor: palette.border }}
+      >
+        <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
+          Interval Reports
+        </h2>
+        {reports.length === 0 ? (
+          <p className="text-[13px] text-center py-4" style={{ color: palette.textSubtle }}>
+            No reports yet
+          </p>
+        ) : (
+          <div className="space-y-2">
+            {reports.slice(0, 10).map((r) => (
+              <div
+                key={r.id}
+                className="rounded-xl border p-3"
+                style={{ backgroundColor: palette.surfaceAlt, borderColor: palette.border }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[13px] font-bold font-mono" style={{ color: palette.text }}>
+                    {r.balance.toFixed(2)} USDT
+                  </span>
+                  <span
+                    className="text-[13px] font-bold font-mono"
+                    style={{ color: r.pnl4h >= 0 ? palette.success : palette.danger }}
+                  >
+                    {r.pnl4h >= 0 ? "+" : ""}
+                    {r.pnl4h.toFixed(2)} PnL
+                  </span>
+                </div>
+                <div className="text-[11px] mt-1 truncate" style={{ color: palette.textSubtle }}>
+                  Open {r.openPositions} · {new Date(r.createdAt).toLocaleString()}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Coin Picker Bottom Sheet Modal */}
+      {symbolModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-sm p-3"
+          onClick={() => setSymbolModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-[520px] rounded-[22px] border p-4 space-y-3 max-h-[82dvh] flex flex-col"
+            style={{ backgroundColor: palette.surface, borderColor: palette.border }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
+                Select USDT Pair
+              </h3>
+              <button
+                type="button"
+                onClick={() => setSymbolModalOpen(false)}
+                className="text-[13px] font-bold"
+                style={{ color: palette.primary }}
+              >
+                Close
+              </button>
+            </div>
+            <div className="relative">
+              <Search
+                className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2"
+                style={{ color: palette.textSubtle }}
+              />
+              <input
+                type="text"
+                value={symbolQuery}
+                onChange={(e) => setSymbolQuery(e.target.value)}
+                placeholder="Search e.g. SOL, BTC, ETH…"
+                autoCapitalize="characters"
+                className="w-full rounded-xl border pl-9 pr-3 py-2.5 text-[14px] outline-none"
+                style={{
+                  backgroundColor: palette.inputBg,
+                  borderColor: palette.border,
+                  color: palette.text,
+                }}
+              />
+            </div>
+            <div className="overflow-y-auto flex-1 divide-y" style={{ borderColor: palette.border }}>
+              {filteredSymbols.map((item) => {
+                const selected = item === selectedSymbol;
+                return (
+                  <button
+                    key={item}
+                    type="button"
+                    onClick={() => {
+                      setSelectedSymbol(item);
+                      setSymbolModalOpen(false);
+                      setSymbolQuery("");
+                    }}
+                    className="w-full flex items-center justify-between px-3 py-3 text-left text-[14px] transition"
+                    style={{
+                      backgroundColor: selected ? palette.surfaceAccent : "transparent",
+                      color: palette.text,
+                      fontWeight: selected ? 800 : 500,
+                      borderColor: palette.border,
+                    }}
+                  >
+                    <span>{item}</span>
+                    {selected && <span style={{ color: palette.primary }}>✓</span>}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Agent Step Detail Bottom Sheet Modal */}
+      {selectedStep && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-sm p-3"
+          onClick={() => setSelectedStep(null)}
+        >
+          <div
+            className="w-full max-w-[520px] rounded-[22px] border p-4 space-y-2.5 max-h-[82dvh] overflow-y-auto"
+            style={{ backgroundColor: palette.surface, borderColor: palette.border }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
+                  {AGENT_LABELS[selectedStep.agent] ?? selectedStep.agent}
+                </h3>
+                <span
+                  className="text-[13px] font-extrabold"
+                  style={{
+                    color: selectedStep.agent === "scanner" ? palette.primary : sideColor(selectedStep.side),
+                  }}
+                >
+                  {selectedStep.agent === "scanner" ? `PICK ${selectedStep.symbol}` : selectedStep.side}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedStep(null)}
+                className="p-1 rounded-lg"
+                style={{ color: palette.textSubtle }}
+                aria-label="Close details"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5 text-[11px]">
+              <span
+                className="px-2 py-0.5 rounded-md font-semibold"
+                style={{ backgroundColor: palette.surfaceAccent, color: palette.primary }}
+              >
+                {selectedStep.model ?? "non-LLM"}
+              </span>
+              <span
+                className="px-2 py-0.5 rounded-md font-semibold"
+                style={{ backgroundColor: palette.surfaceAlt, color: palette.textMuted }}
+              >
+                Conf {selectedStep.confidence.toFixed(2)}
+              </span>
+              {selectedStep.latencyMs != null && (
+                <span
+                  className="px-2 py-0.5 rounded-md font-semibold"
+                  style={{ backgroundColor: palette.surfaceAlt, color: palette.textMuted }}
+                >
+                  {selectedStep.latencyMs}ms
+                </span>
+              )}
+              {selectedStep.totalTokens != null && (
+                <span
+                  className="px-2 py-0.5 rounded-md font-semibold"
+                  style={{ backgroundColor: palette.surfaceAlt, color: palette.textMuted }}
+                >
+                  {fmtTokens(selectedStep.totalTokens)} tok
+                </span>
+              )}
+              {selectedStep.costUsd != null && (
+                <span
+                  className="px-2 py-0.5 rounded-md font-semibold"
+                  style={{ backgroundColor: palette.successBg, color: palette.success }}
+                >
+                  {fmtCost(selectedStep.costUsd)}
+                </span>
+              )}
+            </div>
+
+            <div
+              className="rounded-xl border p-3 text-[12px] leading-relaxed whitespace-pre-wrap break-words"
+              style={{
+                backgroundColor: palette.surfaceAlt,
+                borderColor: palette.border,
+                color: palette.text,
+              }}
+            >
+              {selectedStep.reasoning}
+            </div>
+
+            {selectedStep.prompt && (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setShowPrompt((prev) => !prev)}
+                  className="text-[12px] font-bold"
+                  style={{ color: palette.primary }}
+                >
+                  {showPrompt ? "Hide Prompt Sent" : "View Prompt Sent"}
+                </button>
+                {showPrompt && (
+                  <pre
+                    className="mt-1.5 rounded-xl border p-3 text-[11px] leading-relaxed whitespace-pre-wrap break-words font-mono max-h-60 overflow-y-auto"
+                    style={{
+                      backgroundColor: palette.inputBg,
+                      borderColor: palette.border,
+                      color: palette.textMuted,
+                    }}
+                  >
+                    {selectedStep.prompt}
+                  </pre>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

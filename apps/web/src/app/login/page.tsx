@@ -1,9 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Mail } from "lucide-react";
+import { Moon, Sun } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
-import { GlossyCard } from "@/components/GlossyCard";
+import { useTheme } from "@/context/ThemeContext";
 
 const GOOGLE_CLIENT_ID =
   process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ||
@@ -20,6 +20,7 @@ declare global {
 
 export default function Login() {
   const { signIn } = useAuth();
+  const { isDark, palette, toggleTheme } = useTheme();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
@@ -32,7 +33,6 @@ export default function Login() {
       const params = new URLSearchParams(window.location.search);
       if (params.get("expired") === "1") setSessionExpired(true);
     }
-    // Load Google Identity Services script
     const script = document.createElement("script");
     script.src = "https://accounts.google.com/gsi/client";
     script.async = true;
@@ -89,54 +89,105 @@ export default function Login() {
     });
 
     window.google.accounts.id.renderButton(googleButtonRef.current, {
-      theme: "filled_blue",
+      theme: isDark ? "filled_black" : "filled_blue",
       size: "large",
       shape: "pill",
       text: "signin_with",
-      width: Math.min(340, googleButtonRef.current.clientWidth || 340),
+      width: Math.min(300, googleButtonRef.current.clientWidth || 300),
     });
     initialized.current = true;
-  }, [gisReady, signIn]);
+  }, [gisReady, signIn, isDark]);
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-slate-50 via-indigo-50 to-blue-50 flex items-center justify-center px-4">
-      <GlossyCard className="w-full max-w-md p-8 md:p-12">
-        <div className="text-center mb-8">
-          <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center mx-auto mb-4 shadow-[0_8px_24px_rgba(59,130,246,0.35)]">
-            <Mail className="w-8 h-8 text-white" />
+    <div
+      className="min-h-[100dvh] flex flex-col justify-center px-5 py-10 relative"
+      style={{ backgroundColor: palette.bg }}
+    >
+      <button
+        type="button"
+        onClick={toggleTheme}
+        aria-label={isDark ? "Switch to light theme" : "Switch to black theme"}
+        className="absolute top-[max(1rem,env(safe-area-inset-top))] right-4 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[12px] font-bold"
+        style={{
+          backgroundColor: palette.surfaceAlt,
+          borderColor: palette.border,
+          color: palette.text,
+        }}
+      >
+        {isDark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
+        <span>{isDark ? "Light" : "Black"}</span>
+      </button>
+
+      <div className="w-full max-w-[400px] mx-auto">
+        <div className="flex flex-col items-center mb-6">
+          <div
+            className="w-14 h-14 rounded-2xl flex items-center justify-center text-white text-[20px] font-extrabold mb-3 shadow-lg"
+            style={{ backgroundColor: palette.primary }}
+          >
+            BT
           </div>
-          <h1 className="text-2xl font-bold text-gray-800">Welcome back</h1>
-          <p className="text-gray-500 mt-2">Sign in to your trading dashboard</p>
+          <h1 className="text-[26px] font-extrabold tracking-tight" style={{ color: palette.text }}>
+            Binance Trader
+          </h1>
+          <p className="text-[13px] mt-1 text-center" style={{ color: palette.textSubtle }}>
+            Multi-agent crypto trading assistant
+          </p>
         </div>
 
-        {sessionExpired && !error && (
-          <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 mb-6 text-amber-800 text-sm">
-            Your session expired — please sign in again to continue.
-          </div>
-        )}
-
-        {error && (
-          <div className="bg-rose-50 border border-rose-200 rounded-xl p-4 mb-6 text-rose-700 text-sm flex items-center gap-2">
-            <span>⚠️</span> {error}
-          </div>
-        )}
-
-        <div className="min-h-10 flex justify-center mb-6">
-          {gisReady ? (
+        <div
+          className="rounded-[20px] border p-5 space-y-4"
+          style={{ backgroundColor: palette.surface, borderColor: palette.border }}
+        >
+          {sessionExpired && !error && (
             <div
-              ref={googleButtonRef}
-              className={loading ? "pointer-events-none opacity-50" : ""}
-            />
-          ) : (
-            <p className="text-sm text-gray-500">Loading Google sign-in...</p>
+              className="rounded-xl border px-3.5 py-2.5 text-[12px]"
+              style={{
+                backgroundColor: palette.warningBg,
+                borderColor: palette.warning,
+                color: palette.warning,
+              }}
+            >
+              Your session expired — please sign in again to continue.
+            </div>
           )}
-        </div>
-        {loading && <p className="text-center text-sm text-gray-500 mb-6">Signing in...</p>}
 
-        <p className="text-sm text-gray-500 text-center">
-          By signing in you agree to our terms. Your API keys are encrypted and stored securely.
-        </p>
-      </GlossyCard>
+          {error && (
+            <div
+              className="rounded-xl border px-3.5 py-2.5 text-[12px]"
+              style={{
+                backgroundColor: palette.dangerBg,
+                borderColor: palette.danger,
+                color: palette.danger,
+              }}
+            >
+              {error}
+            </div>
+          )}
+
+          <div className="text-center">
+            <p className="text-[13px] font-semibold" style={{ color: palette.textMuted }}>
+              Sign in with your Google account
+            </p>
+          </div>
+
+          <div className="min-h-11 flex justify-center">
+            {gisReady ? (
+              <div
+                ref={googleButtonRef}
+                className={loading ? "pointer-events-none opacity-50" : ""}
+              />
+            ) : (
+              <p className="text-[12px] py-2" style={{ color: palette.textSubtle }}>
+                Loading Google sign-in...
+              </p>
+            )}
+          </div>
+
+          <p className="text-center text-[11px]" style={{ color: palette.textSubtle }}>
+            Tip: On iPhone Safari, tap Share → Add to Home Screen for full-screen app mode.
+          </p>
+        </div>
+      </div>
     </div>
   );
 }

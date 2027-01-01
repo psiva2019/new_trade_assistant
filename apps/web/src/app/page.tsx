@@ -1,220 +1,196 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { ArrowRight, TrendingUp, TrendingDown, Coins, RefreshCw } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ArrowRight, Loader2, Moon, Sun, TrendingDown, TrendingUp } from "lucide-react";
 import { apiGet } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
-import { GlossyCard } from "@/components/GlossyCard";
-import { GlossyButton } from "@/components/GlossyButton";
-
-const TOP_COINS = [
-  "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "ADAUSDT", "DOGEUSDT",
-  "AVAXUSDT", "DOTUSDT", "LINKUSDT", "MATICUSDT", "LTCUSDT", "BCHUSDT", "ETCUSDT",
-  "FILUSDT", "TRXUSDT", "EOSUSDT", "XLMUSDT", "ALGOUSDT", "ATOMUSDT",
-];
+import { useTheme } from "@/context/ThemeContext";
 
 export default function Home() {
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
+  const { isDark, palette, toggleTheme } = useTheme();
   const [coins, setCoins] = useState<any[]>([]);
   const [news, setNews] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      try {
-        setLoading(true);
-        const [c, n] = await Promise.all([
-          apiGet("/api/market/coins"),
-          apiGet("/api/market/news"),
-        ]);
+    Promise.all([
+      apiGet("/api/market/coins").catch(() => ({ coins: [] })),
+      apiGet("/api/market/news").catch(() => ({ news: [] })),
+    ])
+      .then(([c, n]) => {
         if (!cancelled) {
           setCoins(c.coins || []);
           setNews(n.news || []);
         }
-      } catch (err: any) {
-        if (!cancelled) setError(err.message);
-      } finally {
+      })
+      .finally(() => {
         if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => { cancelled = true; };
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  const changeColor = (v: number) =>
-    v >= 0 ? "text-emerald-600 bg-emerald-50" : "text-rose-600 bg-rose-50";
-
-  const changeArrow = (v: number) => (v >= 0 ? <TrendingUp className="w-4 h-4" /> : <TrendingDown className="w-4 h-4" />);
-
-  if (loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-b from-blue-50 to-indigo-100">
-        <div className="flex flex-col items-center gap-3 animate-pulse">
-          <div className="w-12 h-12 rounded-full bg-blue-200" />
-          <div className="w-32 h-1 rounded-full bg-blue-200" />
-          <div className="w-24 h-1 rounded-full bg-blue-200" />
-        </div>
-      </div>
-    );
-  }
-
   return (
-    <div className="min-h-screen bg-gradient-to-b from-slate-50 via-indigo-50 to-blue-50">
-      {/* Hero */}
-      <div className="relative px-4 py-12 md:px-8 lg:px-12 max-w-7xl mx-auto">
-        <div className="relative rounded-3xl overflow-hidden bg-white/60 backdrop-blur-xl border border-white/70 shadow-xl">
-          <div className="absolute inset-0 bg-gradient-to-tr from-blue-500/10 to-indigo-500/10" />
-          <div className="relative p-8 md:p-12 text-center">
-            <h1 className="text-4xl md:text-6xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 mb-4 tracking-tight">
-              Binance Trader
+    <div className="min-h-[100dvh]" style={{ backgroundColor: palette.bg }}>
+      <div
+        className="w-full max-w-[540px] mx-auto min-h-[100dvh] flex flex-col sm:border-x"
+        style={{ backgroundColor: palette.bg, borderColor: palette.border }}
+      >
+        {/* Header */}
+        <header
+          className="sticky top-0 z-20 border-b px-3.5 py-2.5 flex items-center justify-between pt-[max(0.625rem,env(safe-area-inset-top))]"
+          style={{ backgroundColor: palette.surface, borderColor: palette.border }}
+        >
+          <div className="flex items-center gap-2.5">
+            <div
+              className="w-8 h-8 rounded-[9px] flex items-center justify-center text-white font-extrabold text-[11px]"
+              style={{ backgroundColor: palette.primary }}
+            >
+              BT
+            </div>
+            <div>
+              <div className="text-[16px] font-extrabold leading-tight" style={{ color: palette.text }}>
+                Binance Trader
+              </div>
+              <div className="text-[10px] leading-tight" style={{ color: palette.textSubtle }}>
+                Multi-agent crypto assistant
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label={isDark ? "Switch to light theme" : "Switch to black theme"}
+            className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[12px] font-bold"
+            style={{
+              backgroundColor: palette.surfaceAlt,
+              borderColor: palette.border,
+              color: palette.text,
+            }}
+          >
+            {isDark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
+            <span>{isDark ? "Light" : "Black"}</span>
+          </button>
+        </header>
+
+        <main className="flex-1 p-3.5 space-y-3 pb-10">
+          {/* CTA Card */}
+          <div
+            className="rounded-[18px] border p-5 text-center space-y-3"
+            style={{ backgroundColor: palette.surface, borderColor: palette.border }}
+          >
+            <h1 className="text-[22px] font-extrabold tracking-tight" style={{ color: palette.text }}>
+              Trade smarter on mobile
             </h1>
-            <p className="text-lg text-gray-600 max-w-2xl mx-auto mb-8">
-              World-class multi-agent crypto analysis. Top 25 coins heat map, live news, and agent intelligence — all in one glossy dashboard.
+            <p className="text-[12px] leading-relaxed" style={{ color: palette.textSubtle }}>
+              Live Spot &amp; Futures agent signals, Support/Resistance limit entries, isolated margin protection, and interactive Entry/TP/SL charts.
             </p>
-            {user ? (
-              <GlossyButton onClick={() => window.location.assign("/dashboard")}>
-                Go to Dashboard <ArrowRight className="ml-2 w-4 h-4" />
-              </GlossyButton>
+            <button
+              type="button"
+              onClick={() => window.location.assign(user ? "/dashboard" : "/login")}
+              disabled={authLoading}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl py-3 text-[14px] font-extrabold text-white transition active:scale-[0.99]"
+              style={{ backgroundColor: palette.primary }}
+            >
+              <span>{user ? "Open Dashboard" : "Sign in with Google"}</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Market Snapshot */}
+          <div
+            className="rounded-[18px] border p-3.5 space-y-2.5"
+            style={{ backgroundColor: palette.surface, borderColor: palette.border }}
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-[15px] font-extrabold" style={{ color: palette.text }}>
+                Top Coins
+              </h2>
+              <span className="text-[11px]" style={{ color: palette.textSubtle }}>
+                24h change
+              </span>
+            </div>
+
+            {loading ? (
+              <div className="flex justify-center py-6">
+                <Loader2 className="w-5 h-5 animate-spin" style={{ color: palette.primary }} />
+              </div>
+            ) : coins.length === 0 ? (
+              <p className="text-[12px] text-center py-4" style={{ color: palette.textSubtle }}>
+                Market feed unavailable
+              </p>
             ) : (
-              <GlossyButton onClick={() => window.location.assign("/login")}>
-                Sign in with Google <ArrowRight className="ml-2 w-4 h-4" />
-              </GlossyButton>
+              <div className="grid grid-cols-2 gap-2">
+                {coins.slice(0, 8).map((c: any) => {
+                  const pct = Number(c.priceChangePercent ?? c.change24h ?? 0);
+                  const up = pct >= 0;
+                  return (
+                    <div
+                      key={c.symbol}
+                      className="rounded-xl border p-2.5 min-w-0"
+                      style={{ backgroundColor: palette.surfaceAlt, borderColor: palette.border }}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[12px] font-extrabold truncate" style={{ color: palette.text }}>
+                          {c.symbol}
+                        </span>
+                        <span
+                          className="inline-flex items-center gap-0.5 text-[10px] font-bold shrink-0"
+                          style={{ color: up ? palette.success : palette.danger }}
+                        >
+                          {up ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
+                          {up ? "+" : ""}
+                          {pct.toFixed(1)}%
+                        </span>
+                      </div>
+                      <div className="text-[12px] font-mono font-bold mt-1 truncate" style={{ color: palette.textMuted }}>
+                        ${Number(c.price ?? c.lastPrice ?? 0).toLocaleString(undefined, { maximumFractionDigits: 4 })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </div>
-        </div>
-      </div>
 
-      {/* Quick stats */}
-      <div className="px-4 md:px-8 lg:px-12 max-w-7xl mx-auto mb-8">
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          <GlossyCard className="p-5">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-xs font-medium text-gray-500 uppercase">Market Cap</p>
-                <p className="text-2xl font-bold text-gray-800">{coins.reduce((a, c) => a + (c.marketCap || 0), 0).toLocaleString(undefined, { maximumFractionDigits: 0 })}</p>
-              </div>
-              <div className="w-10 h-10 rounded-full bg-blue-100 flex items-center justify-center text-blue-600">
-                <Coins className="w-5 h-5" />
+          {/* Latest News */}
+          {news.length > 0 && (
+            <div
+              className="rounded-[18px] border p-3.5 space-y-2"
+              style={{ backgroundColor: palette.surface, borderColor: palette.border }}
+            >
+              <h2 className="text-[15px] font-extrabold" style={{ color: palette.text }}>
+                Market News
+              </h2>
+              <div className="space-y-2">
+                {news.slice(0, 5).map((item: any, idx: number) => (
+                  <a
+                    key={idx}
+                    href={item.url || item.link || "#"}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="block rounded-xl border p-2.5 transition"
+                    style={{ backgroundColor: palette.surfaceAlt, borderColor: palette.border }}
+                  >
+                    <div className="text-[12px] font-semibold leading-snug" style={{ color: palette.text }}>
+                      {item.title}
+                    </div>
+                    {item.source && (
+                      <div className="text-[10px] mt-1" style={{ color: palette.textSubtle }}>
+                        {item.source}
+                      </div>
+                    )}
+                  </a>
+                ))}
               </div>
             </div>
-          </GlossyCard>
-          <GlossyCard className="p-5">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-xs font-medium text-gray-500 uppercase">Coins Tracked</p>
-                <p className="text-2xl font-bold text-gray-800">{coins.length}</p>
-              </div>
-              <div className="w-10 h-10 rounded-full bg-indigo-100 flex items-center justify-center text-indigo-600">
-                <TrendingUp className="w-5 h-5" />
-              </div>
-            </div>
-          </GlossyCard>
-          <GlossyCard className="p-5">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-xs font-medium text-gray-500 uppercase">24h Gainers</p>
-                <p className="text-2xl font-bold text-gray-800">{coins.filter((c) => (c.priceChange24h || 0) > 0).length}</p>
-              </div>
-              <div className="w-10 h-10 rounded-full bg-emerald-100 flex items-center justify-center text-emerald-600">
-                <TrendingUp className="w-5 h-5" />
-              </div>
-            </div>
-          </GlossyCard>
-          <GlossyCard className="p-5">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-xs font-medium text-gray-500 uppercase">24h Losers</p>
-                <p className="text-2xl font-bold text-gray-800">{coins.filter((c) => (c.priceChange24h || 0) < 0).length}</p>
-              </div>
-              <div className="w-10 h-10 rounded-full bg-rose-100 flex items-center justify-center text-rose-600">
-                <TrendingDown className="w-5 h-5" />
-              </div>
-            </div>
-          </GlossyCard>
-        </div>
+          )}
+        </main>
       </div>
-
-      {/* Heat map */}
-      <div className="px-4 md:px-8 lg:px-12 max-w-7xl mx-auto mb-8">
-        <div className="flex items-center justify-between mb-4">
-          <div>
-            <h2 className="text-xl font-bold text-gray-800">Top 25 Coins Heat Map</h2>
-            <p className="text-sm text-gray-500">24h price change by market cap</p>
-          </div>
-          <GlossyButton variant="ghost" onClick={() => window.location.reload()}>
-            <RefreshCw className="w-4 h-4 mr-2" /> Refresh
-          </GlossyButton>
-        </div>
-        {error && (
-          <div className="bg-rose-50 border border-rose-200 rounded-xl p-4 mb-4 text-rose-700 text-sm">
-            {error}
-          </div>
-        )}
-        <div className="rounded-3xl overflow-hidden border border-white/60 bg-white/70 backdrop-blur-xl shadow-sm">
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-5 gap-3 p-4">
-            {coins.map((c) => {
-              const change = c.priceChange24h || 0;
-              const intensity = Math.min(Math.abs(change) / 12, 1);
-              const bg = change >= 0
-                ? `bg-emerald-${Math.round(50 + intensity * 150)}`
-                : `bg-rose-${Math.round(50 + intensity * 150)}`;
-              return (
-                <div key={c.id} className={`${bg} rounded-2xl p-4 text-center shadow-sm border border-white/40 transition-all hover:scale-105`}>
-                  <div className="flex items-center justify-center gap-1 mb-1">
-                    <img src={c.image} alt={c.symbol} className="w-6 h-6 rounded-full" />
-                    <span className="text-xs font-bold text-gray-800">{c.symbol}</span>
-                  </div>
-                  <div className="text-xs text-gray-600 mb-2">${c.currentPrice?.toLocaleString(undefined, { maximumFractionDigits: 2 })}</div>
-                  <div className={`font-bold text-sm ${changeColor(change)}`}>
-                    {changeArrow(change)} {change.toFixed(2)}%
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </div>
-
-      {/* News */}
-      <div className="px-4 md:px-8 lg:px-12 max-w-7xl mx-auto mb-12">
-        <div className="flex items-center justify-between mb-4">
-          <div>
-            <h2 className="text-xl font-bold text-gray-800">Crypto News</h2>
-            <p className="text-sm text-gray-500">Latest market updates</p>
-          </div>
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {news.map((n) => (
-            <GlossyCard key={n.id} className="p-4 h-full">
-              <div className="flex items-center gap-3 mb-3">
-                <img src={n.image} alt={n.symbol} className="w-8 h-8 rounded-full" />
-                <span className="text-xs font-medium text-gray-500">{n.source}</span>
-              </div>
-              <h3 className="font-bold text-gray-800 mb-2">{n.title}</h3>
-              <p className="text-sm text-gray-600 mb-3">{n.summary}</p>
-              <a href={n.url} target="_blank" rel="noopener noreferrer" className="text-sm text-blue-600 hover:underline flex items-center gap-1">
-                Read more <span className="w-3 h-3 text-gray-400">→</span>
-              </a>
-            </GlossyCard>
-          ))}
-        </div>
-      </div>
-
-      {/* Sign-in CTA for non-users */}
-      {!user && (
-        <div className="px-4 md:px-8 lg:px-12 max-w-7xl mx-auto mb-12">
-          <GlossyCard className="p-8 text-center bg-gradient-to-b from-blue-500/5 to-indigo-500/5 border-blue-100">
-            <h2 className="text-2xl font-bold text-gray-800 mb-3">Unlock agent intelligence</h2>
-            <p className="text-gray-600 mb-6">
-              Sign in with Google to access your personal dashboard, trading settings, and agent performance insights.
-            </p>
-            <GlossyButton onClick={() => window.location.assign("/login")}>
-              Sign in with Google <ArrowRight className="ml-2 w-4 h-4" />
-            </GlossyButton>
-          </GlossyCard>
-        </div>
-      )}
     </div>
   );
 }
