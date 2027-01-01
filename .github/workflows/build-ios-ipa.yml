@@ -1,0 +1,121 @@
+name: Build iOS Unsigned IPA (Sideload)
+
+on:
+  workflow_dispatch:
+    inputs:
+      configuration:
+        description: "Xcode build configuration"
+        required: false
+        type: choice
+        default: Release
+        options:
+          - Release
+          - Debug
+  push:
+    tags:
+      - "mobile-v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-ios-ipa
+  cancel-in-progress: false
+
+jobs:
+  build-ipa:
+    name: Build Unsigned iOS IPA
+    runs-on: macos-latest
+    env:
+      CI: "1"
+      EXPO_NO_TELEMETRY: "1"
+      BUILD_CONFIG: ${{ inputs.configuration || 'Release' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install mobile dependencies
+        working-directory: apps/mobile
+        run: pnpm install --frozen-lockfile
+
+      - name: Type-check mobile app
+        working-directory: apps/mobile
+        run: pnpm exec tsc --noEmit
+
+      - name: Prebuild iOS native project
+        working-directory: apps/mobile
+        run: npx expo prebuild --platform ios --clean --no-install
+
+      - name: Install CocoaPods
+        working-directory: apps/mobile/ios
+        run: pod install
+
+      - name: Build unsigned .app (no Apple signing required)
+        working-directory: apps/mobile/ios
+        run: |
+          set -euo pipefail
+          WORKSPACE="$(ls -d *.xcworkspace | head -n 1)"
+          SCHEME="${WORKSPACE%.xcworkspace}"
+          echo "Building workspace=$WORKSPACE scheme=$SCHEME configuration=$BUILD_CONFIG"
+
+          xcodebuild \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -configuration "$BUILD_CONFIG" \
+            -sdk iphoneos \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            build
+
+      - name: Package unsigned IPA
+        working-directory: apps/mobile/ios
+        run: |
+          set -euo pipefail
+          APP_DIR="$(find "$RUNNER_TEMP/DerivedData/Build/Products/${BUILD_CONFIG}-iphoneos" -maxdepth 1 -name '*.app' | head -n 1)"
+          if [ -z "$APP_DIR" ] || [ ! -d "$APP_DIR" ]; then
+            echo "::error::Could not find built .app in DerivedData"
+            exit 1
+          fi
+          echo "Found app bundle: $APP_DIR"
+          STAGE="$RUNNER_TEMP/ipa-stage"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/Payload"
+          cp -R "$APP_DIR" "$STAGE/Payload/"
+          cd "$STAGE"
+          zip -qry "$GITHUB_WORKSPACE/BinanceTrader-unsigned.ipa" Payload
+          ls -lh "$GITHUB_WORKSPACE/BinanceTrader-unsigned.ipa"
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BinanceTrader-unsigned-ipa
+          path: BinanceTrader-unsigned.ipa
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Attach IPA to GitHub Release (on mobile-v* tags)
+        if: startsWith(github.ref, 'refs/tags/mobile-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" BinanceTrader-unsigned.ipa --clobber
+          else
+            gh release create "$TAG" BinanceTrader-unsigned.ipa \
+              --title "Mobile $TAG" \
+              --notes "Unsigned iOS IPA built on GitHub Actions. Install/re-sign with AltStore, Sideloadly, or SideStore using your Apple ID."
+          fi
