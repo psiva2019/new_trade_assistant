@@ -220,8 +220,9 @@ export function computeTradePlan(params: {
   sr: SupportResistanceResult;
   risk: { slPct: number; tpPct: number };
   tickSize: string;
+  recentSlHitsOnSymbol?: number;
 }): TradePlan {
-  const { side, currentPrice, sr, risk, tickSize } = params;
+  const { side, currentPrice, sr, risk, tickSize, recentSlHitsOnSymbol = 0 } = params;
   const tickNum = Number(tickSize);
   const minTick = Number.isFinite(tickNum) && tickNum > 0 ? tickNum : currentPrice * 0.0001;
   const slPct = Math.max(0, Number(risk.slPct) || 0);
@@ -229,11 +230,17 @@ export function computeTradePlan(params: {
   const atrPct = Number.isFinite(sr.atrPct) && sr.atrPct > 0 ? sr.atrPct : 0.4;
 
   const entryBufferPct = clamp(atrPct * 0.2, 0.1, 0.45);
-  const slBufferPct = clamp(atrPct * 0.35, 0.25, 1.0);
+  // Extra SL buffer below support / above resistance so 1h wick sweeps do not prematurely stop us out
+  const slBufferPct = clamp(atrPct * 0.55, 0.45, 1.35);
   const tpBufferPct = clamp(atrPct * 0.2, 0.15, 0.5);
 
-  const minSlDistPct = Math.max(0.4, (slPct || 2) * 0.5);
-  const maxSlDistPct = Math.max((slPct || 2) * 1.6, (slPct || 2) + 1.0);
+  const slLearningBoost = recentSlHitsOnSymbol > 0 ? 1.25 : 1.0;
+  const minSlDistPct = clamp(
+    Math.max(1.35, (slPct || 2) * 0.75, atrPct * 1.6) * slLearningBoost,
+    1.0,
+    Math.max((slPct || 2) * 1.5, 2.5)
+  );
+  const maxSlDistPct = Math.max((slPct || 2) * 1.75 * slLearningBoost, (slPct || 2) + 1.25);
   const minTpDistPct = Math.max(0.6, (tpPct || 4) * 0.45);
   const maxTpDistPct = Math.max((tpPct || 4) * 2.0, (tpPct || 4) + 2.0);
 

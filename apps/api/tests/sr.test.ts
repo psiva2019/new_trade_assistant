@@ -154,3 +154,39 @@ test("computeTradePlan falls back cleanly when no S/R levels exist", () => {
   assert.ok(plan.tpPrice > plan.entryPrice);
   assert.ok(plan.slLimitPrice < plan.slPrice);
 });
+
+test("computeTradePlan enforces wick-safe SL cushion and widens SL after recent SL hit", () => {
+  const sr = {
+    currentPrice: 2.615,
+    atr: 0.025,
+    atrPct: (0.025 / 2.615) * 100, // ~0.956%
+    nearestSupport: { price: 2.598, touches: 3, strength: 3 },
+    nearestResistance: { price: 2.679, touches: 3, strength: 3 },
+    supports: [{ price: 2.598, touches: 3, strength: 3 }],
+    resistances: [{ price: 2.679, touches: 3, strength: 3 }],
+    recentLow: 2.575,
+    recentHigh: 2.685,
+  };
+
+  const basePlan = computeTradePlan({
+    side: "BUY",
+    currentPrice: 2.615,
+    sr,
+    risk: { slPct: 2, tpPct: 4 },
+    tickSize: "0.001",
+    recentSlHitsOnSymbol: 0,
+  });
+  const cooledPlan = computeTradePlan({
+    side: "BUY",
+    currentPrice: 2.615,
+    sr,
+    risk: { slPct: 2, tpPct: 4 },
+    tickSize: "0.001",
+    recentSlHitsOnSymbol: 1,
+  });
+
+  const baseSlDistPct = ((basePlan.entryPrice - basePlan.slPrice) / basePlan.entryPrice) * 100;
+  const cooledSlDistPct = ((cooledPlan.entryPrice - cooledPlan.slPrice) / cooledPlan.entryPrice) * 100;
+  assert.ok(baseSlDistPct >= 1.45, `expected wick-safe SL >= 1.45%, got ${baseSlDistPct.toFixed(2)}%`);
+  assert.ok(cooledSlDistPct > baseSlDistPct, `expected recent-SL-hit cushion (${cooledSlDistPct.toFixed(2)}%) > base (${baseSlDistPct.toFixed(2)}%)`);
+});

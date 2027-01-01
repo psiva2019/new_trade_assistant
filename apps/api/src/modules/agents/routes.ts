@@ -4,6 +4,8 @@ import { authenticate } from "../../middleware/auth";
 import { query } from "../../db/client";
 import { enqueueAnalysis, enqueueAutoAnalysis } from "../../bull/queues";
 import { loadAgentContext } from "../../agents/context";
+import { monitorPositionsForUser } from "../../agents/monitor";
+import { clearUserPnlCache } from "../binance/routes";
 
 const AnalyzeSchema = z.object({
   symbol: z
@@ -120,7 +122,14 @@ export function agentRoutes(app: FastifyInstance, prefix = "") {
         `SELECT id, run_id, symbol, side, agent, confidence, reasoning, model, prompt,
                 input_tokens, output_tokens, thought_tokens, total_tokens, cost_usd, latency_ms,
                 executed, created_at
-         FROM decision_traces WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2`,
+         FROM decision_traces
+         WHERE user_id = $1
+           AND NOT (
+             run_id IS NULL
+             AND agent = 'execution'
+             AND (reasoning LIKE '[SPOT]%' OR reasoning LIKE '[FUTURES]%')
+           )
+         ORDER BY created_at DESC LIMIT $2`,
         [userId, limit]
       )) as any[];
       return reply.send({
@@ -162,27 +171,59 @@ export function agentRoutes(app: FastifyInstance, prefix = "") {
     { preHandler: [authenticate] },
     async (request, reply) => {
       const userId = (request.user as { sub: string }).sub;
-      const limit = limitFromQuery(request.query);
+      const limit = limitFromQuery(request.query, 100);
+      const q = request.query as { status?: string; market?: string } | undefined;
+      const statusFilter = q?.status?.toLowerCase();
+      const marketFilter = q?.market?.toUpperCase();
+
+      const whereClauses = ["user_id = $1"];
+      const params: any[] = [userId];
+      if (statusFilter === "active") {
+        whereClauses.push("status IN ('open', 'pending')");
+      } else if (statusFilter === "history") {
+        whereClauses.push("status IN ('closed', 'canceled')");
+      }
+      if (marketFilter === "SPOT" || marketFilter === "FUTURES") {
+        params.push(marketFilter);
+        whereClauses.push(`market = $${params.length}`);
+      }
+      params.push(limit);
+
       const rows = (await query(
-        `SELECT id, market, symbol, side, entry_price, quantity, leverage, margin_type, entry_order_id,
-                sl_price, tp_price, sl_placed, tp_placed, sl_order_id, tp_order_id, protection_error, sr_note,
+        `SELECT id, market, symbol, side, entry_price, exit_price, quantity, leverage, margin_type,
+                entry_order_id, entry_run_id, sl_price, tp_price, sl_placed, tp_placed,
+                sl_order_id, tp_order_id, protection_error, sr_note, close_reason, exclude_from_pnl,
                 status, pnl, opened_at, closed_at
-         FROM positions WHERE user_id = $1 ORDER BY opened_at DESC LIMIT $2`,
-        [userId, limit]
+         FROM positions WHERE ${whereClauses.join(" AND ")} ORDER BY opened_at DESC LIMIT $${params.length}`,
+        params
       )) as any[];
 
       const hasOpenSpot = rows.some((r) => r.status === "open" && (r.market ?? "SPOT") === "SPOT");
       const hasOpenFutures = rows.some((r) => r.status === "open" && r.market === "FUTURES");
+      const pendingRows = rows.filter((r) => r.status === "pending" && r.entry_order_id);
 
       let spotPrices: Map<string, number> | null = null;
       let futuresRisks: Map<string, any> | null = null;
+      const pendingLiveOrders = new Map<string, { status: string; filledQty: number }>();
 
-      if (hasOpenSpot || hasOpenFutures) {
+      if (hasOpenSpot || hasOpenFutures || pendingRows.length > 0) {
         try {
           const ctx = await loadAgentContext(userId);
-          const [spotRes, futRes] = await Promise.allSettled([
+          const [spotRes, futRes, ...pendingRes] = await Promise.allSettled([
             hasOpenSpot ? ctx.binance.spotTickerPrice() : Promise.resolve(null),
             hasOpenFutures ? ctx.binance.futuresPositionRisk() : Promise.resolve(null),
+            ...pendingRows.map(async (r) => {
+              const mkt = r.market === "FUTURES" ? "FUTURES" : "SPOT";
+              const ord =
+                mkt === "FUTURES"
+                  ? await ctx.binance.futuresGetOrder(String(r.symbol), String(r.entry_order_id))
+                  : await ctx.binance.spotGetOrder(String(r.symbol), String(r.entry_order_id));
+              return {
+                id: String(r.id),
+                status: String(ord?.status ?? "NEW").toUpperCase(),
+                filledQty: Number(ord?.executedQty ?? 0),
+              };
+            }),
           ]);
           if (spotRes.status === "fulfilled" && Array.isArray(spotRes.value)) {
             spotPrices = new Map();
@@ -201,8 +242,36 @@ export function agentRoutes(app: FastifyInstance, prefix = "") {
               }
             }
           }
+          for (const pr of pendingRes) {
+            if (pr.status === "fulfilled" && pr.value?.id) {
+              pendingLiveOrders.set(pr.value.id, {
+                status: pr.value.status,
+                filledQty: Number.isFinite(pr.value.filledQty) ? pr.value.filledQty : 0,
+              });
+            }
+          }
         } catch {
           // Graceful fallback to DB values if Binance unavailable
+        }
+      }
+
+      // DB fallback for pending orders if Binance call failed
+      const missingPendingIds = pendingRows
+        .filter((r) => !pendingLiveOrders.has(String(r.id)) && r.entry_order_id)
+        .map((r) => String(r.entry_order_id));
+      const dbOrdersMap = new Map<string, { status: string; filledQty: number }>();
+      if (missingPendingIds.length > 0) {
+        const ordRows = (await query(
+          `SELECT exchange_order_id, status, filled_qty FROM orders WHERE user_id = $1 AND exchange_order_id = ANY($2::text[])`,
+          [userId, missingPendingIds]
+        )) as any[];
+        for (const o of ordRows) {
+          if (o.exchange_order_id) {
+            dbOrdersMap.set(String(o.exchange_order_id), {
+              status: String(o.status ?? "NEW"),
+              filledQty: Number(o.filled_qty ?? 0),
+            });
+          }
         }
       }
 
@@ -210,10 +279,11 @@ export function agentRoutes(app: FastifyInstance, prefix = "") {
         positions: rows.map((r) => {
           const market: "SPOT" | "FUTURES" = r.market === "FUTURES" ? "FUTURES" : "SPOT";
           const entryPrice = Number(r.entry_price);
+          const exitPrice = r.exit_price !== null && r.exit_price !== undefined ? Number(r.exit_price) : null;
           const quantity = Number(r.quantity);
           const leverage = Number(r.leverage) || 1;
           let pnl = Number(r.pnl);
-          let markPrice: number | null = null;
+          let markPrice: number | null = exitPrice;
           let unrealizedPnl: number | null = null;
           let unrealizedPct: number | null = null;
           let pnlSource: "binance" | "db" = "db";
@@ -246,17 +316,25 @@ export function agentRoutes(app: FastifyInstance, prefix = "") {
             }
           }
 
+          const liveOrd =
+            pendingLiveOrders.get(String(r.id)) ??
+            (r.entry_order_id ? dbOrdersMap.get(String(r.entry_order_id)) : undefined);
+
           return {
             id: r.id,
             market,
             symbol: r.symbol,
             side: r.side,
             entryPrice,
+            exitPrice,
             markPrice,
             quantity,
             leverage,
             marginType: r.margin_type ?? (market === "SPOT" ? "SPOT" : null),
             entryOrderId: r.entry_order_id ?? null,
+            entryRunId: r.entry_run_id ?? null,
+            exchangeOrderStatus: liveOrd?.status ?? null,
+            filledQty: liveOrd?.filledQty ?? null,
             slPrice: r.sl_price !== null ? Number(r.sl_price) : null,
             tpPrice: r.tp_price !== null ? Number(r.tp_price) : null,
             slPlaced: Boolean(r.sl_placed),
@@ -265,6 +343,8 @@ export function agentRoutes(app: FastifyInstance, prefix = "") {
             tpOrderId: r.tp_order_id ?? null,
             protectionError: r.protection_error ?? null,
             srNote: r.sr_note ?? null,
+            closeReason: r.close_reason ?? null,
+            excludeFromPnl: Boolean(r.exclude_from_pnl),
             status: r.status,
             pnl,
             unrealizedPnl,
@@ -275,6 +355,79 @@ export function agentRoutes(app: FastifyInstance, prefix = "") {
           };
         }),
       });
+    }
+  );
+
+  // Force immediate Binance sync for pending LIMIT entries & open positions
+  app.post(
+    `${prefix}/positions/sync`,
+    { preHandler: [authenticate] },
+    async (request, reply) => {
+      const userId = (request.user as { sub: string }).sub;
+      const syncResult = await monitorPositionsForUser(userId);
+      clearUserPnlCache(userId);
+      return reply.send({ ok: true, ...syncResult });
+    }
+  );
+
+  const PatchPositionSchema = z.object({
+    excludeFromPnl: z.boolean().optional(),
+    status: z.enum(["closed", "canceled"]).optional(),
+    exitPrice: z.number().positive().optional(),
+    closeReason: z.enum(["TP_HIT", "SL_HIT", "MANUAL_CLOSE", "CANCELED", "CLOSED"]).optional(),
+  });
+
+  app.patch(
+    `${prefix}/positions/:id`,
+    { preHandler: [authenticate] },
+    async (request, reply) => {
+      const userId = (request.user as { sub: string }).sub;
+      const { id } = request.params as { id: string };
+      const parsed = PatchPositionSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ ok: false, error: "Invalid position update payload" });
+      }
+      const existingRows = (await query(
+        `SELECT * FROM positions WHERE id = $1 AND user_id = $2 LIMIT 1`,
+        [id, userId]
+      )) as any[];
+      const existing = existingRows[0];
+      if (!existing) {
+        return reply.status(404).send({ ok: false, error: "Position not found" });
+      }
+
+      const data = parsed.data;
+      const sets: string[] = [];
+      const params: any[] = [id, userId];
+
+      if (typeof data.excludeFromPnl === "boolean") {
+        params.push(data.excludeFromPnl);
+        sets.push(`exclude_from_pnl = $${params.length}`);
+      }
+      if (data.status) {
+        params.push(data.status);
+        sets.push(`status = $${params.length}`);
+        sets.push(`closed_at = COALESCE(closed_at, NOW())`);
+        const reason = data.closeReason ?? (data.status === "canceled" ? "CANCELED" : "MANUAL_CLOSE");
+        params.push(reason);
+        sets.push(`close_reason = $${params.length}`);
+      } else if (data.closeReason) {
+        params.push(data.closeReason);
+        sets.push(`close_reason = $${params.length}`);
+      }
+      if (typeof data.exitPrice === "number") {
+        params.push(data.exitPrice);
+        sets.push(`exit_price = $${params.length}`);
+      }
+
+      if (sets.length > 0) {
+        await query(
+          `UPDATE positions SET ${sets.join(", ")} WHERE id = $1 AND user_id = $2`,
+          params
+        );
+      }
+      clearUserPnlCache(userId);
+      return reply.send({ ok: true });
     }
   );
 

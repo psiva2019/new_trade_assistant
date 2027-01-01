@@ -1,11 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CalendarClock, LayoutGrid, Loader2, Moon, Settings as SettingsIcon, Sparkles, Sun } from "lucide-react";
+import { CalendarClock, History, LayoutGrid, Loader2, Moon, Settings as SettingsIcon, Sparkles, Sun } from "lucide-react";
 import { apiGet, removeToken } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { useTheme } from "@/context/ThemeContext";
 import { DashboardView } from "@/components/mobile/DashboardView";
+import { HistoryView } from "@/components/mobile/HistoryView";
 import { EventsView } from "@/components/mobile/EventsView";
 import { AgentsView } from "@/components/mobile/AgentsView";
 import { SettingsView } from "@/components/mobile/SettingsView";
@@ -24,10 +25,11 @@ import {
   type Report,
 } from "@/components/mobile/types";
 
-type Tab = "dashboard" | "events" | "agents" | "settings";
+type Tab = "dashboard" | "history" | "events" | "agents" | "settings";
 
 const TABS: { key: Tab; label: string; icon: typeof LayoutGrid }[] = [
   { key: "dashboard", label: "Dashboard", icon: LayoutGrid },
+  { key: "history", label: "History", icon: History },
   { key: "events", label: "Events", icon: CalendarClock },
   { key: "agents", label: "Agents", icon: Sparkles },
   { key: "settings", label: "Settings", icon: SettingsIcon },
@@ -62,7 +64,7 @@ export default function DashboardPage() {
       const pnlUrl = forceBalances ? "/api/binance/pnl?force=1" : "/api/binance/pnl";
       const [d, p, r, a, b, pnlRes, ap] = await Promise.all([
         apiGet("/api/decisions?limit=100"),
-        apiGet("/api/positions?limit=50"),
+        apiGet("/api/positions?limit=100"),
         apiGet("/api/reports?limit=20"),
         apiGet("/api/agents/performance"),
         apiGet(balanceUrl).catch((err: any) => ({
@@ -254,6 +256,16 @@ export default function DashboardPage() {
             />
           )}
 
+          {activeTab === "history" && (
+            <HistoryView
+              palette={palette}
+              positions={positions}
+              livePnl={livePnl}
+              refreshing={refreshing}
+              onRefresh={load}
+            />
+          )}
+
           {activeTab === "events" && (
             <EventsView
               palette={palette}
@@ -283,13 +295,13 @@ export default function DashboardPage() {
           )}
         </main>
 
-        {/* Bottom Tab Bar (4 tabs: Dashboard / Events / Agents / Settings) */}
+        {/* Bottom Tab Bar (5 tabs: Dashboard / History / Events / Agents / Settings) */}
         <nav
           aria-label="Primary navigation"
           className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[540px] z-30 border-t pb-[env(safe-area-inset-bottom)]"
           style={{ backgroundColor: palette.tabBg, borderColor: palette.border }}
         >
-          <div className="grid grid-cols-4 pt-2 pb-1.5">
+          <div className="grid grid-cols-5 pt-2 pb-1.5">
             {TABS.map((t) => {
               const Icon = t.icon;
               const active = activeTab === t.key;

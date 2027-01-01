@@ -3,6 +3,7 @@ import { BinanceClient } from "../../binance/client";
 import { authenticate } from "../../middleware/auth";
 import { loadAgentContext } from "../../agents/context";
 import { query } from "../../db/client";
+import { isFuturesIncomeExcluded, type ExcludedPositionWindow } from "./pnl-filter";
 
 const DEFAULT_USDT_SYMBOLS = [
   "BTCUSDT",
@@ -48,6 +49,10 @@ const balanceCache = new Map<string, { at: number; payload: any }>();
 const BALANCE_TTL_MS = 10_000;
 const pnlCache = new Map<string, { at: number; payload: any }>();
 const PNL_TTL_MS = 10_000;
+
+export function clearUserPnlCache(userId: string) {
+  pnlCache.delete(userId);
+}
 
 function formatWalletError(err: any): string {
   const msg = String(err?.message ?? "unavailable");
@@ -184,10 +189,18 @@ export function binanceRoutes(app: FastifyInstance, prefix = "") {
       const since30d = now - ms30d;
 
       const dbPositions = (await query(
-        `SELECT id, market, symbol, side, entry_price, quantity, leverage, status, pnl, opened_at, closed_at
+        `SELECT id, market, symbol, side, entry_price, exit_price, quantity, leverage, status, pnl, exclude_from_pnl, opened_at, closed_at
          FROM positions WHERE user_id = $1 ORDER BY opened_at DESC LIMIT 500`,
         [userId]
       )) as any[];
+      const baselineRows = (await query(
+        `SELECT pnl_baseline_at FROM user_settings WHERE user_id = $1 LIMIT 1`,
+        [userId]
+      )) as any[];
+      const pnlBaselineIso: string | null = baselineRows[0]?.pnl_baseline_at
+        ? new Date(baselineRows[0].pnl_baseline_at).toISOString()
+        : null;
+      const baselineMs: number | null = pnlBaselineIso ? new Date(pnlBaselineIso).getTime() : null;
 
       const openSpotDb = dbPositions.filter(
         (p) => p.status === "open" && (p.market ?? "SPOT") === "SPOT"
@@ -198,6 +211,18 @@ export function binanceRoutes(app: FastifyInstance, prefix = "") {
       const closedFuturesDb = dbPositions.filter(
         (p) => p.status === "closed" && p.market === "FUTURES"
       );
+      const excludedWindows: ExcludedPositionWindow[] = dbPositions
+        .filter((p) => p.status === "closed" && Boolean(p.exclude_from_pnl))
+        .map((p) => ({
+          symbol: String(p.symbol),
+          market: String(p.market ?? "SPOT"),
+          openedMs: new Date(p.opened_at).getTime(),
+          closedMs: p.closed_at ? new Date(p.closed_at).getTime() : 0,
+          pnl: Number(p.pnl ?? 0),
+        }));
+      const excludedLossTotal = dbPositions
+        .filter((p) => p.status === "closed" && Boolean(p.exclude_from_pnl))
+        .reduce((acc, p) => acc + (Number.isFinite(Number(p.pnl)) ? Number(p.pnl) : 0), 0);
 
       const [spotTickersRes, futRiskRes, futIncomeRes] = await Promise.allSettled([
         openSpotDb.length > 0 ? ctx.binance.spotTickerPrice() : Promise.resolve([]),
@@ -307,6 +332,7 @@ export function binanceRoutes(app: FastifyInstance, prefix = "") {
           if (asset && asset !== "USDT") continue;
           const type = String(item?.incomeType ?? "");
           if (type !== "REALIZED_PNL" && type !== "COMMISSION" && type !== "FUNDING_FEE") continue;
+          if (isFuturesIncomeExcluded(item, baselineMs, excludedWindows)) continue;
           const amt = Number(item?.income ?? 0);
           const t = Number(item?.time ?? 0);
           if (!Number.isFinite(amt)) continue;
@@ -330,8 +356,10 @@ export function binanceRoutes(app: FastifyInstance, prefix = "") {
         }
         // Fallback to DB closed Futures positions
         for (const p of closedFuturesDb) {
+          if (p.exclude_from_pnl) continue;
           const pnl = Number(p.pnl ?? 0);
           const t = p.closed_at ? new Date(p.closed_at).getTime() : 0;
+          if (baselineMs !== null && t > 0 && t < baselineMs) continue;
           if (!Number.isFinite(pnl)) continue;
           if (t >= now - ms30d) {
             futRealized30d += pnl;
@@ -351,8 +379,15 @@ export function binanceRoutes(app: FastifyInstance, prefix = "") {
       let spotFees30d = 0;
       let usedBinanceSpotTrades = false;
 
-      if (closedSpotDb.length > 0) {
-        const recentClosedSpot = closedSpotDb.filter((p) => {
+      const eligibleClosedSpot = closedSpotDb.filter((p) => {
+        if (p.exclude_from_pnl) return false;
+        const closedMs = p.closed_at ? new Date(p.closed_at).getTime() : 0;
+        if (baselineMs !== null && closedMs > 0 && closedMs < baselineMs) return false;
+        return true;
+      });
+
+      if (eligibleClosedSpot.length > 0) {
+        const recentClosedSpot = eligibleClosedSpot.filter((p) => {
           const closedMs = p.closed_at ? new Date(p.closed_at).getTime() : 0;
           return closedMs >= since30d;
         });
@@ -378,7 +413,7 @@ export function binanceRoutes(app: FastifyInstance, prefix = "") {
           });
         }
 
-        for (const p of closedSpotDb) {
+        for (const p of eligibleClosedSpot) {
           const sym = String(p.symbol);
           const openedMs = new Date(p.opened_at).getTime();
           const closedMs = p.closed_at ? new Date(p.closed_at).getTime() : 0;
@@ -486,6 +521,8 @@ export function binanceRoutes(app: FastifyInstance, prefix = "") {
           },
         },
         totalNetPnl: totalNet30d,
+        excludedLossTotal,
+        pnlBaselineAt: pnlBaselineIso,
         openPositions,
         spotError,
         futuresError,
@@ -494,6 +531,22 @@ export function binanceRoutes(app: FastifyInstance, prefix = "") {
 
       pnlCache.set(userId, { at: Date.now(), payload });
       return reply.send(payload);
+    }
+  );
+
+  // Authenticated: reset PnL baseline so past closed losses do not impact Final PnL going forward
+  app.post(
+    `${prefix}/binance/pnl/reset-baseline`,
+    { preHandler: [authenticate] },
+    async (request, reply) => {
+      const userId = (request.user as { sub: string }).sub;
+      const nowIso = new Date().toISOString();
+      await query(
+        `UPDATE user_settings SET pnl_baseline_at = $2, updated_at = NOW() WHERE user_id = $1`,
+        [userId, nowIso]
+      );
+      clearUserPnlCache(userId);
+      return reply.send({ ok: true, pnlBaselineAt: nowIso });
     }
   );
   // Public: list active USDT trading pairs (cached 10m, falls back to major pairs)

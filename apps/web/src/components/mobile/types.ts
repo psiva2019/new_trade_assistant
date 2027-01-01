@@ -48,17 +48,23 @@ export interface Position {
   symbol: string;
   side: string;
   entryPrice: number;
+  exitPrice?: number | null;
   markPrice?: number | null;
   quantity: number;
   leverage: number;
   marginType?: string | null;
   entryOrderId?: string | null;
+  entryRunId?: string | null;
+  exchangeOrderStatus?: string | null;
+  filledQty?: number | null;
   slPrice: number | null;
   tpPrice: number | null;
   slPlaced?: boolean;
   tpPlaced?: boolean;
   protectionError?: string | null;
   srNote?: string | null;
+  closeReason?: string | null;
+  excludeFromPnl?: boolean;
   status: string;
   pnl: number;
   unrealizedPnl?: number | null;
@@ -101,6 +107,8 @@ export interface BinancePnl {
     };
   };
   totalNetPnl?: number;
+  excludedLossTotal?: number;
+  pnlBaselineAt?: string | null;
   spotError?: string | null;
   futuresError?: string | null;
   updatedAt?: string;
@@ -289,9 +297,53 @@ export function isOrderTakenRun(run: DecisionRun): boolean {
   );
 }
 
+export function isMonitorLifecycleDecision(d: Decision): boolean {
+  if (d.runId) return false;
+  if (d.agent !== "execution") return false;
+  const text = (d.reasoning || "").trim();
+  return /^\[(SPOT|FUTURES)\]/i.test(text);
+}
+
+export type RunCategory = "auto" | "manual" | "event";
+
+export function getRunCategory(run: DecisionRun): RunCategory {
+  if (run.steps.event || run.allSteps.some((s) => s.agent === "event")) {
+    return "event";
+  }
+  if (run.isAuto || run.steps.scanner) {
+    return "auto";
+  }
+  return "manual";
+}
+
+export function isRunForClosedTrade(run: DecisionRun, positions: Position[]): boolean {
+  if (run.isRunning) return false;
+  const rawRunId = run.key.startsWith("run:") ? run.key.slice(4) : null;
+  if (rawRunId) {
+    const matchedByRun = positions.find((p) => p.entryRunId && p.entryRunId === rawRunId);
+    if (matchedByRun) {
+      return matchedByRun.status === "closed" || matchedByRun.status === "canceled";
+    }
+  }
+  // Fallback for pre-migration positions without entryRunId: match by symbol if no active position on that symbol
+  // and a closed/canceled position on that symbol was opened around or after this run's timestamp.
+  const hasActiveOnSymbol = positions.some(
+    (p) => p.symbol === run.symbol && (p.status === "open" || p.status === "pending")
+  );
+  if (hasActiveOnSymbol) return false;
+  const runTs = new Date(run.latestAt).getTime();
+  return positions.some((p) => {
+    if (p.symbol !== run.symbol) return false;
+    if (p.status !== "closed" && p.status !== "canceled") return false;
+    const openedTs = new Date(p.openedAt).getTime();
+    return Math.abs(openedTs - runTs) <= 10 * 60_000;
+  });
+}
+
 export function groupDecisionsIntoRuns(decisions: Decision[]): DecisionRun[] {
   const map = new Map<string, Decision[]>();
   for (const d of decisions) {
+    if (isMonitorLifecycleDecision(d)) continue;
     const key = d.runId
       ? `run:${d.runId}`
       : `legacy:${d.symbol}:${Math.floor(new Date(d.createdAt).getTime() / 60000)}`;

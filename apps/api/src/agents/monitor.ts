@@ -59,47 +59,53 @@ async function fetchSymbolFilters(
   };
 }
 
+export interface MonitorSyncResult {
+  checked: number;
+  filled: number;
+  closed: number;
+  canceled: number;
+}
+
 /**
- * Checks pending LIMIT entries and open Spot/Futures positions against Binance:
+ * Checks pending LIMIT entries and open Spot/Futures positions against Binance for a single user:
  * 1. Promotes filled pending LIMIT entries to 'open' and immediately places real SL/TP orders.
  * 2. Cancels stale unfilled LIMIT entries after PENDING_TTL_MS (4h).
  * 3. Repairs missing SL/TP protection on open positions (checking Binance first so manual orders are untouched).
- * 4. Detects closed positions / TP / SL fills, updates DB, cleans orphaned orders, and pushes alerts.
+ * 4. Detects closed positions / TP / SL fills, updates DB (exit_price, close_reason, pnl), cleans orphaned orders, and pushes alerts.
  */
-export async function monitorOpenPositions(): Promise<void> {
-  const activeRows = (await query(
-    "SELECT * FROM positions WHERE status IN ('open', 'pending') ORDER BY opened_at ASC"
-  )) as any[];
-  if (activeRows.length === 0) return;
+export async function monitorPositionsForUser(
+  userId: string,
+  preloadedRows?: any[]
+): Promise<MonitorSyncResult> {
+  const result: MonitorSyncResult = { checked: 0, filled: 0, closed: 0, canceled: 0 };
+  const positions =
+    preloadedRows ??
+    ((await query(
+      "SELECT * FROM positions WHERE user_id = $1 AND status IN ('open', 'pending') ORDER BY opened_at ASC",
+      [userId]
+    )) as any[]);
+  if (positions.length === 0) return result;
 
-  const byUser = new Map<string, any[]>();
-  for (const row of activeRows) {
-    const uid = String(row.user_id);
-    const list = byUser.get(uid);
-    if (list) list.push(row);
-    else byUser.set(uid, [row]);
+  let ctx;
+  try {
+    ctx = await loadAgentContext(userId);
+  } catch {
+    return result;
   }
 
-  for (const [userId, positions] of Array.from(byUser.entries())) {
-    let ctx;
+  // Fetch Spot account once per user if any OPEN Spot positions exist
+  let spotBalances: any[] | null = null;
+  if (positions.some((p) => p.status === "open" && (p.market ?? "SPOT") === "SPOT")) {
     try {
-      ctx = await loadAgentContext(userId);
+      const acc = await ctx.binance.account();
+      spotBalances = acc?.balances ?? [];
     } catch {
-      continue;
+      spotBalances = null;
     }
+  }
 
-    // Fetch Spot account once per user if any OPEN Spot positions exist
-    let spotBalances: any[] | null = null;
-    if (positions.some((p) => p.status === "open" && (p.market ?? "SPOT") === "SPOT")) {
-      try {
-        const acc = await ctx.binance.account();
-        spotBalances = acc?.balances ?? [];
-      } catch {
-        spotBalances = null;
-      }
-    }
-
-    for (const pos of positions) {
+  for (const pos of positions) {
+    result.checked += 1;
       const symbol = String(pos.symbol);
       const market: "SPOT" | "FUTURES" = pos.market === "FUTURES" ? "FUTURES" : "SPOT";
       const side: "LONG" | "SHORT" = pos.side === "SHORT" ? "SHORT" : "LONG";
@@ -220,35 +226,28 @@ export async function monitorOpenPositions(): Promise<void> {
               [String(orderId), filledQty, avgFill]
             );
 
-            const note = `[${market}] LIMIT ${side} FILLED: ${filledQty} ${symbol} @ ${avgFill} (SL ${effSl ?? "off"} / TP ${effTp ?? "off"})${prot.note}`;
-            await query(
-              "INSERT INTO decision_traces (user_id, symbol, side, agent, confidence, reasoning, executed) VALUES ($1, $2, $3, 'execution', 1, $4, true)",
-              [userId, symbol, side === "LONG" ? "BUY" : "SELL", note]
-            );
+            result.filled += 1;
             const missingProt = (effSl !== null && !prot.slPlaced) || (effTp !== null && !prot.tpPlaced);
             await sendExpoPush(userId, {
               eventType: missingProt ? "SL_TP_FAILED" : "ENTRY",
               title: missingProt ? `[${market}] SL/TP FAILED · ${symbol}` : `[${market}] LIMIT FILLED · ${symbol}`,
-              body: note,
+              body: `[${market}] LIMIT ${side} FILLED: ${filledQty} ${symbol} @ ${avgFill} (SL ${effSl ?? "off"} / TP ${effTp ?? "off"})${prot.note}`,
               data: { market, symbol, side, entryPrice: avgFill, slPlaced: prot.slPlaced, tpPlaced: prot.tpPlaced },
             });
           } else if (isStale || status === "CANCELED" || status === "EXPIRED" || status === "REJECTED") {
-            const finalStatus = isStale ? "EXPIRED" : status;
             await query(
-              "UPDATE positions SET status = 'canceled', closed_at = NOW() WHERE id = $1 AND status = 'pending'",
+              "UPDATE positions SET status = 'canceled', close_reason = 'CANCELED', closed_at = NOW() WHERE id = $1 AND status = 'pending'",
               [pos.id]
             );
             await query(
               "UPDATE orders SET status = 'CANCELED' WHERE exchange_order_id = $1",
               [String(orderId)]
             );
+            result.canceled += 1;
+          } else if (status === "PARTIALLY_FILLED" || executedQty > 0) {
             await query(
-              "INSERT INTO decision_traces (user_id, symbol, side, agent, confidence, reasoning) VALUES ($1, $2, 'HOLD', 'execution', 0, $3)",
-              [
-                userId,
-                symbol,
-                `[${market}] Pending LIMIT ${side} #${orderId} ${finalStatus}${isStale ? " (4h TTL expired)" : ""} — canceled`,
-              ]
+              "UPDATE orders SET status = 'PARTIALLY_FILLED', filled_qty = $2 WHERE exchange_order_id = $1",
+              [String(orderId), executedQty]
             );
           }
           continue;
@@ -350,16 +349,13 @@ export async function monitorOpenPositions(): Promise<void> {
           const pnl = (exitPrice - entryPrice) * exitQtyTotal - exitFeeUsdt;
           const { eventType, label } = classifyExit("LONG", exitPrice, entryPrice, slPrice, tpPrice);
 
+          const closeReason = eventType === "TP_HIT" ? "TP_HIT" : eventType === "SL_HIT" ? "SL_HIT" : "CLOSED";
           repairCooldowns.delete(String(pos.id));
           await query(
-            "UPDATE positions SET status = 'closed', pnl = $2, closed_at = NOW() WHERE id = $1 AND status = 'open'",
-            [pos.id, pnl]
+            "UPDATE positions SET status = 'closed', pnl = $2, exit_price = $3, close_reason = $4, closed_at = NOW() WHERE id = $1 AND status = 'open'",
+            [pos.id, pnl, exitPrice, closeReason]
           );
-          const note = `[SPOT] ${label}: closed LONG ${quantity} ${symbol} @ ${exitPrice.toFixed(4)} (entry ${entryPrice.toFixed(4)}) · PnL ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} USDT`;
-          await query(
-            "INSERT INTO decision_traces (user_id, symbol, side, agent, confidence, reasoning, executed) VALUES ($1, $2, 'SELL', 'execution', 1, $3, true)",
-            [userId, symbol, note]
-          );
+          result.closed += 1;
           await sendExpoPush(userId, {
             eventType,
             title: `[SPOT] ${label} · ${symbol}`,
@@ -369,13 +365,13 @@ export async function monitorOpenPositions(): Promise<void> {
         } else {
           // FUTURES open position check
           const risks = await ctx.binance.futuresPositionRisk(symbol);
-          const live = (Array.isArray(risks) ? risks : []).find((r) => {
+          if (!Array.isArray(risks)) continue;
+          const live = risks.find((r) => {
             if (r?.symbol !== symbol) return false;
             if (r?.positionSide && r.positionSide !== "BOTH") return r.positionSide === side;
             return true;
           });
-          if (!live) continue;
-          const liveAmt = Math.abs(Number(live.positionAmt ?? 0));
+          const liveAmt = live ? Math.abs(Number(live.positionAmt ?? 0)) : 0;
 
           if (liveAmt > 0) {
             // Still open — repair missing SL/TP if needed (checks openAlgoOrders + openOrders first!)
@@ -416,6 +412,17 @@ export async function monitorOpenPositions(): Promise<void> {
               }
             }
             continue;
+          }
+
+          // Guard against closing if entry order is still open/unfilled
+          if (pos.entry_order_id) {
+            try {
+              const entryOrd = await ctx.binance.futuresGetOrder(symbol, pos.entry_order_id);
+              const ordSt = String(entryOrd?.status ?? "").toUpperCase();
+              if (ordSt === "NEW" || ordSt === "PARTIALLY_FILLED") continue;
+            } catch {
+              // Ignore lookup failure; proceed to trades check
+            }
           }
 
           // Cancel any remaining orphaned conditional SL/TP algo order
@@ -468,17 +475,14 @@ export async function monitorOpenPositions(): Promise<void> {
                 ? (entryPrice - exitPrice) * quantity
                 : (exitPrice - entryPrice) * quantity;
           const { eventType, label } = classifyExit(side, exitPrice, entryPrice, slPrice, tpPrice);
+          const closeReason = eventType === "TP_HIT" ? "TP_HIT" : eventType === "SL_HIT" ? "SL_HIT" : "CLOSED";
 
           repairCooldowns.delete(String(pos.id));
           await query(
-            "UPDATE positions SET status = 'closed', pnl = $2, closed_at = NOW() WHERE id = $1 AND status = 'open'",
-            [pos.id, pnl]
+            "UPDATE positions SET status = 'closed', pnl = $2, exit_price = $3, close_reason = $4, closed_at = NOW() WHERE id = $1 AND status = 'open'",
+            [pos.id, pnl, exitPrice, closeReason]
           );
-          const note = `[FUTURES] ${label}: closed ${side} ${quantity} ${symbol} @ ${exitPrice.toFixed(4)} (entry ${entryPrice.toFixed(4)}) · PnL ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} USDT`;
-          await query(
-            "INSERT INTO decision_traces (user_id, symbol, side, agent, confidence, reasoning, executed) VALUES ($1, $2, $3, 'execution', 1, $4, true)",
-            [userId, symbol, side === "LONG" ? "SELL" : "BUY", note]
-          );
+          result.closed += 1;
           await sendExpoPush(userId, {
             eventType,
             title: `[FUTURES] ${label} · ${symbol}`,
@@ -489,6 +493,25 @@ export async function monitorOpenPositions(): Promise<void> {
       } catch (err: any) {
         console.warn(`[monitor] failed checking ${market} ${pos.status} ${symbol}: ${err?.message ?? err}`);
       }
-    }
+  }
+  return result;
+}
+
+export async function monitorOpenPositions(): Promise<void> {
+  const activeRows = (await query(
+    "SELECT * FROM positions WHERE status IN ('open', 'pending') ORDER BY opened_at ASC"
+  )) as any[];
+  if (activeRows.length === 0) return;
+
+  const byUser = new Map<string, any[]>();
+  for (const row of activeRows) {
+    const uid = String(row.user_id);
+    const list = byUser.get(uid);
+    if (list) list.push(row);
+    else byUser.set(uid, [row]);
+  }
+
+  for (const [userId, positions] of Array.from(byUser.entries())) {
+    await monitorPositionsForUser(userId, positions);
   }
 }

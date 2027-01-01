@@ -169,6 +169,7 @@ async function main() {
       ADD COLUMN IF NOT EXISTS market VARCHAR(10) NOT NULL DEFAULT 'SPOT';
     `);
     await client.query(`ALTER TABLE positions ADD COLUMN IF NOT EXISTS entry_order_id TEXT;`);
+    await client.query(`ALTER TABLE positions ADD COLUMN IF NOT EXISTS entry_run_id UUID;`);
     await client.query(`ALTER TABLE positions ADD COLUMN IF NOT EXISTS margin_type VARCHAR(16);`);
     await client.query(`ALTER TABLE positions ADD COLUMN IF NOT EXISTS sl_placed BOOLEAN NOT NULL DEFAULT false;`);
     await client.query(`ALTER TABLE positions ADD COLUMN IF NOT EXISTS tp_placed BOOLEAN NOT NULL DEFAULT false;`);
@@ -176,6 +177,32 @@ async function main() {
     await client.query(`ALTER TABLE positions ADD COLUMN IF NOT EXISTS tp_order_id TEXT;`);
     await client.query(`ALTER TABLE positions ADD COLUMN IF NOT EXISTS protection_error TEXT;`);
     await client.query(`ALTER TABLE positions ADD COLUMN IF NOT EXISTS sr_note TEXT;`);
+    await client.query(`ALTER TABLE positions ADD COLUMN IF NOT EXISTS exit_price NUMERIC(20,8);`);
+    await client.query(`ALTER TABLE positions ADD COLUMN IF NOT EXISTS close_reason VARCHAR(30);`);
+    await client.query(`
+      DO $$
+      BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_name = 'positions' AND column_name = 'exclude_from_pnl'
+        ) THEN
+          ALTER TABLE positions ADD COLUMN exclude_from_pnl BOOLEAN NOT NULL DEFAULT false;
+          -- Exclude pre-existing closed SL/loss trades from Final PnL baseline while preserving them as learnings in History
+          UPDATE positions SET exclude_from_pnl = true WHERE status = 'closed' AND COALESCE(pnl, 0) < 0;
+        END IF;
+      END $$;
+    `);
+    await client.query(`ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS pnl_baseline_at TIMESTAMP;`);
+    await client.query(`
+      UPDATE positions
+      SET close_reason = CASE
+        WHEN status = 'canceled' THEN 'CANCELED'
+        WHEN COALESCE(pnl, 0) < 0 THEN 'SL_HIT'
+        WHEN COALESCE(pnl, 0) > 0 THEN 'TP_HIT'
+        ELSE 'CLOSED'
+      END
+      WHERE status IN ('closed', 'canceled') AND close_reason IS NULL;
+    `);
 
     await client.query(`
       CREATE TABLE IF NOT EXISTS orders (

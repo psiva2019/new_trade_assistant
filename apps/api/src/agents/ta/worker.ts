@@ -5,6 +5,7 @@ import { loadAgentContext } from "../context";
 import { aiVote, hold, AgentVote } from "../ai";
 import { getWorkerConnection } from "../../bull/queues";
 import { computeSupportResistance } from "../sr";
+import { formatLossLessonsPrompt, getRecentSlLessons } from "../learnings";
 
 interface TaJobData {
   userId: string;
@@ -70,6 +71,8 @@ async function runTa(job: Job<TaJobData>): Promise<TaResult> {
       const recentVolumes = volumes.slice(-5).map((v) => v.toFixed(2)).join(", ");
       const supList = sr.supports.map((z) => `${z.price.toFixed(4)}(x${z.touches})`).join(", ") || "none";
       const resList = sr.resistances.map((z) => `${z.price.toFixed(4)}(x${z.touches})`).join(", ") || "none";
+      const slLessons = await getRecentSlLessons(userId);
+      const lessonsBlock = formatLossLessonsPrompt(slLessons, symbol);
 
       const prompt = [
         `Technical analysis request for ${symbol} on ${interval} candles.`,
@@ -84,8 +87,11 @@ async function runTa(job: Job<TaJobData>): Promise<TaResult> {
         `Last 5 closes: ${recentCloses}`,
         `Last 5 volumes: ${recentVolumes}`,
         `High(highs last 20): ${fmt(Math.max(...highs.slice(-20)))} Low(lows last 20): ${fmt(Math.min(...lows.slice(-20)))}`,
+        lessonsBlock,
         `Consider current support/resistance proximity carefully: avoid BUY directly into strong resistance or SELL directly into strong support. Give a BUY/SELL/HOLD vote with confidence 0-1 and concise reasoning.`,
-      ].join("\n");
+      ]
+        .filter(Boolean)
+        .join("\n");
 
       vote = await aiVote(ai, prompt, {
         defaultReason: "TA agent",

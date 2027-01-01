@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { CandlestickChart, ChevronDown, ChevronUp, Clock, Loader2, RefreshCw, Search, X } from "lucide-react";
 import type { Palette } from "@/lib/theme";
-import { apiDelete, apiGet, apiPost } from "@/lib/api";
+import { apiDelete, apiGet, apiPatch, apiPost } from "@/lib/api";
 import { PositionChart } from "@/components/PositionChart";
 import {
   AGENT_LABELS,
@@ -20,6 +20,7 @@ import {
   fmtUsdt,
   isDecisionError,
   isOrderTakenRun,
+  isRunForClosedTrade,
   MODEL_SUGGESTIONS,
   type Position,
   type Report,
@@ -101,6 +102,9 @@ export function DashboardView({
   const [selectedStep, setSelectedStep] = useState<Decision | null>(null);
   const [showPrompt, setShowPrompt] = useState(false);
   const [expandedCharts, setExpandedCharts] = useState<Record<string, boolean>>({});
+  const [syncingPositions, setSyncingPositions] = useState(false);
+  const [syncMsg, setSyncMsg] = useState<{ text: string; isError?: boolean } | null>(null);
+  const [resolvingPosId, setResolvingPosId] = useState<string | null>(null);
   const [nowTs, setNowTs] = useState(() => Date.now());
 
   const toggleChart = (id: string) =>
@@ -154,11 +158,18 @@ export function DashboardView({
     return q ? symbols.filter((s) => s.includes(q)) : symbols;
   }, [symbols, symbolQuery]);
 
+  const activePositions = useMemo(
+    () => positions.filter((p) => p.status === "open" || p.status === "pending"),
+    [positions]
+  );
+
   const effectiveMode = selectedMode || balances?.binanceMode || "SPOT";
   const totalPnl =
     livePnl?.ok && typeof livePnl.totalNetPnl === "number"
       ? livePnl.totalNetPnl
-      : positions.reduce((acc, p) => acc + (Number.isFinite(p.pnl) ? p.pnl : 0), 0);
+      : positions
+          .filter((p) => !p.excludeFromPnl)
+          .reduce((acc, p) => acc + (Number.isFinite(p.pnl) ? p.pnl : 0), 0);
 
   const sideColor = (side: string) =>
     side === "BUY" || side === "LONG"
@@ -166,6 +177,48 @@ export function DashboardView({
       : side === "SELL" || side === "SHORT"
         ? palette.danger
         : palette.textMuted;
+
+  const syncPositions = async () => {
+    setSyncingPositions(true);
+    setSyncMsg(null);
+    try {
+      const res = await apiPost("/api/positions/sync", {});
+      const checked = Number(res?.checked ?? 0);
+      const filled = Number(res?.filled ?? 0);
+      const closed = Number(res?.closed ?? 0);
+      const canceled = Number(res?.canceled ?? 0);
+      setSyncMsg({
+        text:
+          checked === 0
+            ? "No active open/pending entries to check."
+            : `Synced ${checked}: ${filled} filled · ${closed} closed · ${canceled} canceled`,
+      });
+      onRefresh({ silent: true, forceBalances: true });
+    } catch (err: any) {
+      setSyncMsg({ text: err?.message ?? "Status sync failed", isError: true });
+    } finally {
+      setSyncingPositions(false);
+    }
+  };
+
+  const resolveOrphanPosition = async (pos: Position, status: "closed" | "canceled") => {
+    const actionLabel = status === "canceled" ? "mark canceled" : "mark closed";
+    if (!window.confirm(`${pos.symbol}: ${actionLabel} and move to History?`)) return;
+    setResolvingPosId(pos.id);
+    setSyncMsg(null);
+    try {
+      await apiPatch(`/api/positions/${pos.id}`, {
+        status,
+        closeReason: status === "canceled" ? "CANCELED" : "CLOSED",
+      });
+      setSyncMsg({ text: `${pos.symbol} moved to History (${status}).` });
+      onRefresh({ silent: true, forceBalances: true });
+    } catch (err: any) {
+      setSyncMsg({ text: err?.message ?? "Could not update status", isError: true });
+    } finally {
+      setResolvingPosId(null);
+    }
+  };
 
   const triggerManual = async () => {
     setBusy(true);
@@ -261,7 +314,9 @@ export function DashboardView({
     }
   };
 
-  const visibleRuns = decisionRuns.filter((r) => r.isRunning || isOrderTakenRun(r));
+  const visibleRuns = decisionRuns.filter(
+    (r) => (r.isRunning || isOrderTakenRun(r)) && !isRunForClosedTrade(r, positions)
+  );
   const chartTestnet = balances?.testnet ?? livePnl?.testnet ?? true;
 
   return (
@@ -607,10 +662,14 @@ export function DashboardView({
           style={{ backgroundColor: palette.surface, borderColor: palette.border }}
         >
           <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
-            Open Positions
+            Active Positions
           </div>
           <div className="text-[20px] font-extrabold mt-1" style={{ color: palette.text }}>
-            {positions.filter((p) => p.status === "open").length}
+            {activePositions.length}
+          </div>
+          <div className="text-[9px] mt-0.5 truncate" style={{ color: palette.textSubtle }}>
+            {activePositions.filter((p) => p.status === "open").length} open ·{" "}
+            {activePositions.filter((p) => p.status === "pending").length} pending
           </div>
         </div>
 
@@ -633,6 +692,9 @@ export function DashboardView({
               24h {livePnl.realized.today24h >= 0 ? "+" : ""}
               {livePnl.realized.today24h.toFixed(2)} · uPnL {(livePnl.unrealizedPnl ?? 0) >= 0 ? "+" : ""}
               {(livePnl.unrealizedPnl ?? 0).toFixed(2)}
+              {typeof livePnl.excludedLossTotal === "number" && livePnl.excludedLossTotal < 0
+                ? " · loss excl."
+                : ""}
             </div>
           )}
         </div>
@@ -1001,26 +1063,65 @@ export function DashboardView({
         )}
       </div>
 
-      {/* Positions (with Foldable Black-Theme Chart!) */}
+      {/* Active Positions (Open & Pending Limit Entries Only — closed trades live in History) */}
       <div
         className="rounded-[18px] border p-3.5 space-y-2.5"
         style={{ backgroundColor: palette.surface, borderColor: palette.border }}
       >
-        <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
-          Positions
-        </h2>
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
+              Active Positions
+            </h2>
+            <p className="text-[10px]" style={{ color: palette.textSubtle }}>
+              Closed TP/SL trades move automatically to History tab.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void syncPositions()}
+            disabled={syncingPositions}
+            className="shrink-0 inline-flex items-center gap-1 rounded-[9px] border px-2.5 py-1.5 text-[11px] font-bold transition active:scale-95 disabled:opacity-60"
+            style={{
+              backgroundColor: palette.surfaceAlt,
+              borderColor: palette.border,
+              color: palette.primary,
+            }}
+          >
+            <RefreshCw className={`w-3 h-3 ${syncingPositions ? "animate-spin" : ""}`} />
+            {syncingPositions ? "Checking…" : "Check Status"}
+          </button>
+        </div>
 
-        {positions.length === 0 ? (
+        {syncMsg && (
+          <div
+            className="rounded-xl border px-3 py-2 text-[11px] font-medium"
+            style={{
+              backgroundColor: syncMsg.isError ? palette.dangerBg : palette.surfaceAccent,
+              borderColor: syncMsg.isError ? palette.danger : palette.primary,
+              color: syncMsg.isError ? palette.danger : palette.text,
+            }}
+          >
+            {syncMsg.text}
+          </div>
+        )}
+
+        {activePositions.length === 0 ? (
           <p className="text-[13px] text-center py-4" style={{ color: palette.textSubtle }}>
-            No open positions
+            No active open or pending positions. Closed trades are in History.
           </p>
         ) : (
           <div className="space-y-2.5">
-            {positions.map((p) => {
+            {activePositions.map((p) => {
               const market = p.market === "FUTURES" ? "FUTURES" : "SPOT";
               const isOpen = p.status === "open";
+              const isPending = p.status === "pending";
               const displayPnl = isOpen && typeof p.unrealizedPnl === "number" ? p.unrealizedPnl : p.pnl;
               const chartOpen = Boolean(expandedCharts[p.id]);
+              const filledPct =
+                isPending && p.filledQty && p.quantity > 0
+                  ? Math.min(100, Math.round((p.filledQty / p.quantity) * 100))
+                  : 0;
               return (
                 <div
                   key={p.id}
@@ -1044,24 +1145,23 @@ export function DashboardView({
                             {market}
                             {market === "FUTURES" && p.marginType ? ` · ${p.marginType}` : ""}
                           </span>
+                          <span
+                            className="text-[9px] font-extrabold px-1.5 py-0.5 rounded-md"
+                            style={{
+                              backgroundColor: isPending ? palette.warningBg : palette.successBg,
+                              color: isPending ? palette.warning : palette.success,
+                            }}
+                          >
+                            {isPending
+                              ? `PENDING LIMIT${p.exchangeOrderStatus ? ` · ${p.exchangeOrderStatus}` : ""}${filledPct > 0 ? ` (${filledPct}%)` : ""}`
+                              : p.slPlaced && p.tpPlaced
+                                ? "OPEN · SL/TP ✓"
+                                : "OPEN · CHECKING SL/TP"}
+                          </span>
                         </div>
                         <div className="flex items-center gap-1.5 mt-0.5 text-[11px]">
                           <span className="font-bold" style={{ color: sideColor(p.side) }}>
                             {p.side} {p.leverage ?? 1}x
-                          </span>
-                          <span style={{ color: palette.textSubtle }}>·</span>
-                          <span
-                            className="font-semibold"
-                            style={{
-                              color:
-                                p.status === "pending"
-                                  ? palette.warning
-                                  : isOpen
-                                    ? palette.primary
-                                    : palette.textSubtle,
-                            }}
-                          >
-                            {p.status}
                           </span>
                           <span style={{ color: palette.textSubtle }}>·</span>
                           <span className="font-mono" style={{ color: palette.textSubtle }}>
@@ -1102,7 +1202,7 @@ export function DashboardView({
                         style={{ backgroundColor: palette.surface, borderColor: palette.border }}
                       >
                         <div className="text-[9px] font-bold uppercase" style={{ color: palette.textSubtle }}>
-                          Entry
+                          {isPending ? "Limit Entry" : "Entry"}
                         </div>
                         <div className="font-mono font-bold truncate" style={{ color: palette.text }}>
                           {fmtPrice(p.entryPrice)}
@@ -1151,6 +1251,30 @@ export function DashboardView({
                           {fmtPrice(p.tpPrice)}
                         </div>
                       </div>
+                    </div>
+
+                    {p.protectionError && (
+                      <div
+                        className="text-[10px] rounded-lg px-2.5 py-1.5 leading-snug"
+                        style={{ backgroundColor: palette.warningBg, color: palette.warning }}
+                      >
+                        Protection note: {p.protectionError}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between gap-2 text-[10px]" style={{ color: palette.textSubtle }}>
+                      <span>Opened {new Date(p.openedAt).toLocaleString()}</span>
+                      <button
+                        type="button"
+                        disabled={resolvingPosId === p.id}
+                        onClick={() =>
+                          void resolveOrphanPosition(p, isPending ? "canceled" : "closed")
+                        }
+                        className="shrink-0 underline font-semibold"
+                        style={{ color: palette.textMuted }}
+                      >
+                        {isPending ? "Mark Canceled" : "Mark Closed"}
+                      </button>
                     </div>
 
                     <button

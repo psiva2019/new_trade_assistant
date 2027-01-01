@@ -4,8 +4,14 @@ import { loadAgentContext } from "../context";
 import { aiVote, hold, AgentVote } from "../ai";
 import { getQueues, getWorkerConnection } from "../../bull/queues";
 import { sendExpoPush } from "../../lib/push";
+import {
+  formatLossLessonsPrompt,
+  getRecentSlLessons,
+  hasRecentSymbolSlCooldown,
+} from "../learnings";
 
 const MIN_CONFIDENCE = 0.6;
+const MIN_COOLDOWN_CONFIDENCE = 0.72;
 const MIN_EVENT_CONFIDENCE = 0.65;
 
 interface EventProposal {
@@ -210,6 +216,11 @@ async function runSuper(job: Job<SuperJobData>): Promise<SuperResult> {
   const ta = children.find((c) => c?.agent === "ta") ?? null;
   const sentiment = children.find((c) => c?.agent === "sentiment") ?? null;
 
+  const lessons = await getRecentSlLessons(userId);
+  const lessonsBlock = formatLossLessonsPrompt(lessons, symbol);
+  const onSlCooldown = hasRecentSymbolSlCooldown(lessons, symbol, Date.now(), 12);
+  const requiredConf = onSlCooldown ? MIN_COOLDOWN_CONFIDENCE : MIN_CONFIDENCE;
+
   let vote: AgentVote;
   if (!ta && !sentiment) {
     vote = hold("No agent inputs available — HOLD");
@@ -218,9 +229,12 @@ async function runSuper(job: Job<SuperJobData>): Promise<SuperResult> {
       `Final trading decision for ${symbol}.`,
       `TA agent: side=${ta?.side ?? "N/A"}, confidence=${ta?.confidence ?? 0}, reasoning=${ta?.reasoning ?? "N/A"}`,
       `Sentiment agent: side=${sentiment?.side ?? "N/A"}, confidence=${sentiment?.confidence ?? 0}, reasoning=${sentiment?.reasoning ?? "N/A"}`,
-      `Synthesize both signals. Choose BUY or SELL only when you are confident (>= ${MIN_CONFIDENCE}); otherwise HOLD.`,
+      lessonsBlock,
+      `Synthesize both signals. Choose BUY or SELL only when you are confident (>= ${requiredConf.toFixed(2)}); otherwise HOLD.`,
       `Reply with JSON only.`,
-    ].join("\n");
+    ]
+      .filter(Boolean)
+      .join("\n");
     vote = await aiVote(ai, prompt, {
       defaultReason: "super agent",
       retry: {
@@ -231,12 +245,12 @@ async function runSuper(job: Job<SuperJobData>): Promise<SuperResult> {
     });
   }
 
-  // Enforce minimum confidence threshold.
-  if (vote.side !== "HOLD" && vote.confidence < MIN_CONFIDENCE) {
+  // Enforce minimum confidence threshold (higher bar when symbol is in post-SL cooldown).
+  if (vote.side !== "HOLD" && vote.confidence < requiredConf) {
     vote = {
       ...vote,
       side: "HOLD",
-      reasoning: `Confidence ${vote.confidence} below threshold ${MIN_CONFIDENCE} (proposed ${vote.side}) — HOLD. ${vote.reasoning}`,
+      reasoning: `Confidence ${vote.confidence} below threshold ${requiredConf.toFixed(2)}${onSlCooldown ? " (12h post-SL cooldown)" : ""} (proposed ${vote.side}) — HOLD. ${vote.reasoning}`,
     };
   }
 

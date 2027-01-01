@@ -23,6 +23,7 @@ export interface ChartPosition {
   symbol: string;
   side: string;
   entryPrice: number;
+  exitPrice?: number | null;
   markPrice?: number | null;
   quantity: number;
   leverage: number;
@@ -33,6 +34,7 @@ export interface ChartPosition {
   tpPlaced?: boolean;
   protectionError?: string | null;
   srNote?: string | null;
+  closeReason?: string | null;
   status: string;
   pnl: number;
   unrealizedPnl?: number | null;
@@ -200,9 +202,11 @@ export function PositionChart({
 
   const lastClose = candles.length > 0 ? candles[candles.length - 1].close : null;
   const livePrice =
-    typeof position.markPrice === "number" && Number.isFinite(position.markPrice) && position.markPrice > 0
-      ? position.markPrice
-      : lastClose;
+    !isOpen && !isPending && typeof position.exitPrice === "number" && Number.isFinite(position.exitPrice) && position.exitPrice > 0
+      ? position.exitPrice
+      : typeof position.markPrice === "number" && Number.isFinite(position.markPrice) && position.markPrice > 0
+        ? position.markPrice
+        : lastClose;
 
   const yDomain = useMemo<[number, number]>(() => {
     const values: number[] = [];
@@ -486,7 +490,7 @@ export function PositionChart({
           style={{ backgroundColor: palette.surfaceAlt, borderColor: palette.border }}
         >
           <div className="text-[9px] font-bold uppercase tracking-wide" style={{ color: palette.textSubtle }}>
-            Live &amp; PnL
+            {!isOpen && !isPending ? "Exit & PnL" : "Live & PnL"}
           </div>
           <div className="font-mono font-bold mt-0.5 flex items-baseline gap-1 min-w-0">
             <span className="truncate" style={{ color: palette.text }}>{fmtPrice(livePrice)}</span>

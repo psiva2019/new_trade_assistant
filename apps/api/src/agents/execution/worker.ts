@@ -10,6 +10,7 @@ import {
   roundDownToStep,
 } from "../sr";
 import { placeSpotProtection, placeFuturesProtection } from "../protection";
+import { countRecentSymbolSlHits, getRecentSlLessons } from "../learnings";
 
 interface ExecutionJobData {
   userId: string;
@@ -222,6 +223,8 @@ async function runSpotExecution(
       } catch {
         klines = [];
       }
+      const slLessons = await getRecentSlLessons(userId, 3, 10);
+      const recentSlHitsOnSymbol = countRecentSymbolSlHits(slLessons, symbol);
       const sr = computeSupportResistance(klines, livePrice);
       plan = computeTradePlan({
         side: "BUY",
@@ -229,6 +232,7 @@ async function runSpotExecution(
         sr,
         risk: { slPct: ctx.risk.slPct, tpPct: ctx.risk.tpPct },
         tickSize,
+        recentSlHitsOnSymbol,
       });
       sizingPrice = plan.entryPrice > 0 ? plan.entryPrice : livePrice;
     }
@@ -351,15 +355,16 @@ async function runSpotExecution(
       const posQty = prot.qtyUsed && prot.qtyUsed > 0 ? prot.qtyUsed : filledQty;
       await query(
         `INSERT INTO positions
-          (user_id, market, symbol, side, entry_price, quantity, leverage, margin_type, entry_order_id,
+          (user_id, market, symbol, side, entry_price, quantity, leverage, margin_type, entry_order_id, entry_run_id,
            sl_price, tp_price, sl_placed, tp_placed, sl_order_id, tp_order_id, protection_error, sr_note, status)
-         VALUES ($1, 'SPOT', $2, 'LONG', $3, $4, 1, 'SPOT', $5, $6, $7, $8, $9, $10, $11, $12, $13, 'open')`,
+         VALUES ($1, 'SPOT', $2, 'LONG', $3, $4, 1, 'SPOT', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'open')`,
         [
           userId,
           symbol,
           avgPrice,
           posQty,
           exchangeOrderId,
+          runId ?? null,
           slPrice,
           tpPrice,
           prot.slPlaced,
@@ -379,10 +384,10 @@ async function runSpotExecution(
       // Resting LIMIT BUY order: monitor.ts will promote to open and immediately attach OCO on fill
       await query(
         `INSERT INTO positions
-          (user_id, market, symbol, side, entry_price, quantity, leverage, margin_type, entry_order_id,
+          (user_id, market, symbol, side, entry_price, quantity, leverage, margin_type, entry_order_id, entry_run_id,
            sl_price, tp_price, sl_placed, tp_placed, sr_note, status)
-         VALUES ($1, 'SPOT', $2, 'LONG', $3, $4, 1, 'SPOT', $5, $6, $7, false, false, $8, 'pending')`,
-        [userId, symbol, plan.entryPrice, qtyNum, exchangeOrderId, slPrice, tpPrice, plan.reasoning]
+         VALUES ($1, 'SPOT', $2, 'LONG', $3, $4, 1, 'SPOT', $5, $6, $7, $8, false, false, $9, 'pending')`,
+        [userId, symbol, plan.entryPrice, qtyNum, exchangeOrderId, runId ?? null, slPrice, tpPrice, plan.reasoning]
       );
       positionNote = `placed SPOT LIMIT BUY ${quantity} @ ${plan.entryPriceStr} (awaiting fill; planned SL ${plan.slPriceStr} / TP ${plan.tpPriceStr}) · ${plan.reasoning}`;
       pushTitle = `[SPOT] LIMIT BUY ${symbol}`;
@@ -393,8 +398,8 @@ async function runSpotExecution(
     const closedQty = Math.min(Number(existing.quantity), filledQty);
     const pnl = (avgPrice - entry) * closedQty;
     await query(
-      "UPDATE positions SET status = 'closed', pnl = $2, closed_at = NOW() WHERE id = $1",
-      [existing.id, pnl]
+      "UPDATE positions SET status = 'closed', pnl = $2, exit_price = $3, close_reason = $4, closed_at = NOW() WHERE id = $1",
+      [existing.id, pnl, avgPrice, "MANUAL_CLOSE"]
     );
     positionNote = `closed SPOT LONG ${closedQty} @ ${avgPrice.toFixed(4)} pnl=${pnl.toFixed(2)} USDT`;
   }
@@ -609,6 +614,8 @@ async function runFuturesExecution(
           klines = [];
         }
       }
+      const slLessons = await getRecentSlLessons(userId, 3, 10);
+      const recentSlHitsOnSymbol = countRecentSymbolSlHits(slLessons, symbol);
       const sr = computeSupportResistance(klines, livePrice);
       plan = computeTradePlan({
         side,
@@ -616,6 +623,7 @@ async function runFuturesExecution(
         sr,
         risk: { slPct: ctx.risk.slPct, tpPct: ctx.risk.tpPct },
         tickSize,
+        recentSlHitsOnSymbol,
       });
       sizingPrice = plan.entryPrice > 0 ? plan.entryPrice : livePrice;
     }
@@ -747,9 +755,9 @@ async function runFuturesExecution(
 
       await query(
         `INSERT INTO positions
-          (user_id, market, symbol, side, entry_price, quantity, leverage, margin_type, entry_order_id,
+          (user_id, market, symbol, side, entry_price, quantity, leverage, margin_type, entry_order_id, entry_run_id,
            sl_price, tp_price, sl_placed, tp_placed, sl_order_id, tp_order_id, protection_error, sr_note, status)
-         VALUES ($1, 'FUTURES', $2, $3, $4, $5, $6, 'ISOLATED', $7, $8, $9, $10, $11, $12, $13, $14, $15, 'open')`,
+         VALUES ($1, 'FUTURES', $2, $3, $4, $5, $6, 'ISOLATED', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'open')`,
         [
           userId,
           symbol,
@@ -758,6 +766,7 @@ async function runFuturesExecution(
           filledQty,
           leverage,
           exchangeOrderId,
+          runId ?? null,
           slPrice,
           tpPrice,
           prot.slPlaced,
@@ -777,10 +786,10 @@ async function runFuturesExecution(
       // Resting LIMIT entry: monitor.ts will promote to open & attach algo SL/TP once filled
       await query(
         `INSERT INTO positions
-          (user_id, market, symbol, side, entry_price, quantity, leverage, margin_type, entry_order_id,
+          (user_id, market, symbol, side, entry_price, quantity, leverage, margin_type, entry_order_id, entry_run_id,
            sl_price, tp_price, sl_placed, tp_placed, sr_note, status)
-         VALUES ($1, 'FUTURES', $2, $3, $4, $5, $6, 'ISOLATED', $7, $8, $9, false, false, $10, 'pending')`,
-        [userId, symbol, posSide, plan.entryPrice, qtyNum, leverage, exchangeOrderId, slPrice, tpPrice, plan.reasoning]
+         VALUES ($1, 'FUTURES', $2, $3, $4, $5, $6, 'ISOLATED', $7, $8, $9, $10, false, false, $11, 'pending')`,
+        [userId, symbol, posSide, plan.entryPrice, qtyNum, leverage, exchangeOrderId, runId ?? null, slPrice, tpPrice, plan.reasoning]
       );
       positionNote = `placed FUTURES ISOLATED LIMIT ${posSide} ${leverage}x ${quantity} @ ${plan.entryPriceStr} (awaiting fill; planned SL ${plan.slPriceStr} / TP ${plan.tpPriceStr}) · ${plan.reasoning}`;
       pushTitle = `[FUTURES ISOLATED ${leverage}x] LIMIT ${posSide} ${symbol}`;
@@ -796,8 +805,8 @@ async function runFuturesExecution(
         ? (entry - avgPrice) * closedQty
         : (avgPrice - entry) * closedQty;
     await query(
-      "UPDATE positions SET status = 'closed', pnl = $2, closed_at = NOW() WHERE id = $1",
-      [existing.id, pnl]
+      "UPDATE positions SET status = 'closed', pnl = $2, exit_price = $3, close_reason = $4, closed_at = NOW() WHERE id = $1",
+      [existing.id, pnl, avgPrice, "MANUAL_CLOSE"]
     );
     positionNote = `closed FUTURES ${existing.side} ${closedQty} @ ${avgPrice.toFixed(4)} pnl=${pnl.toFixed(2)} USDT`;
   }

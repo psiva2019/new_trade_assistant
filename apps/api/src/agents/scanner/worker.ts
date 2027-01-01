@@ -3,6 +3,7 @@ import { query } from "../../db/client";
 import { loadAgentContext } from "../context";
 import { aiPickCoin, CoinPick } from "../ai";
 import { enqueueAnalysis, getWorkerConnection } from "../../bull/queues";
+import { getRecentSlLessons, hasRecentSymbolSlCooldown } from "../learnings";
 
 interface ScannerJobData {
   userId: string;
@@ -138,9 +139,11 @@ async function runScanner(job: Job<ScannerJobData>) {
     marketSource = `fallback (${err?.message ?? "Binance unavailable"})`;
   }
 
-  // Strictly exclude any coin that currently has an open position (Spot or Futures) until closed (TP/SL/sell)
+  const slLessons = await getRecentSlLessons(userId, 2, 12);
+  const nowMs = Date.now();
   const excludedOpen: string[] = [];
   const excludedCooldown: string[] = [];
+  const excludedSlCooldown: string[] = [];
   const withoutOpen = candidates.filter((c) => {
     if (openSymbols.has(c.symbol)) {
       excludedOpen.push(c.symbol);
@@ -149,8 +152,12 @@ async function runScanner(job: Job<ScannerJobData>) {
     return true;
   });
 
-  // Also exclude coins scanned within the cooldown window; if all are on cooldown, pick the least-recently scanned
+  // Exclude coins scanned recently OR stopped out by SL within last 12h; rotate only if all candidates are cooling down
   let eligible = withoutOpen.filter((c) => {
+    if (hasRecentSymbolSlCooldown(slLessons, c.symbol, nowMs, 12)) {
+      excludedSlCooldown.push(c.symbol);
+      return false;
+    }
     if (recentMap.has(c.symbol)) {
       excludedCooldown.push(c.symbol);
       return false;
@@ -159,15 +166,22 @@ async function runScanner(job: Job<ScannerJobData>) {
   });
   let rotatedFromCooldown = false;
   if (eligible.length === 0 && withoutOpen.length > 0) {
-    eligible = [...withoutOpen].sort(
-      (a, b) => (recentMap.get(a.symbol) ?? 0) - (recentMap.get(b.symbol) ?? 0)
-    ).slice(0, 6);
+    const nonSlCandidates = withoutOpen.filter(
+      (c) => !hasRecentSymbolSlCooldown(slLessons, c.symbol, nowMs, 12)
+    );
+    const poolBase = nonSlCandidates.length > 0 ? nonSlCandidates : withoutOpen;
+    eligible = [...poolBase]
+      .sort((a, b) => (recentMap.get(a.symbol) ?? 0) - (recentMap.get(b.symbol) ?? 0))
+      .slice(0, 6);
     rotatedFromCooldown = true;
   }
 
   const filterNoteParts: string[] = [];
   if (excludedOpen.length > 0) {
     filterNoteParts.push(`excluded open: ${excludedOpen.join(", ")}`);
+  }
+  if (excludedSlCooldown.length > 0) {
+    filterNoteParts.push(`SL cooldown (12h): ${excludedSlCooldown.join(", ")}`);
   }
   if (excludedCooldown.length > 0) {
     filterNoteParts.push(

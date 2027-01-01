@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { ArrowDown, ChevronDown, ChevronUp, RefreshCw } from "lucide-react";
+import { useState } from "react";
+import { RefreshCw } from "lucide-react";
 import type { Palette } from "@/lib/theme";
 import {
   AGENT_LABELS,
@@ -9,8 +9,10 @@ import {
   type DecisionRun,
   fmtCost,
   fmtTokens,
+  getRunCategory,
   isDecisionError,
   isOrderTakenRun,
+  type RunCategory,
 } from "./types";
 
 interface Props {
@@ -20,15 +22,6 @@ interface Props {
   refreshing: boolean;
   onRefresh: () => void;
 }
-
-const FLOW_NODES = [
-  { key: "scanner", title: "Coin Analyser", badge: "AUTO ONLY", desc: "Picks best liquid USDT pair from Binance 24h tickers" },
-  { key: "ta", title: "TA Agent", badge: "LLM", desc: "RSI(14), MACD, Bollinger(20,2), EMA20/50, S/R zones & ATR(14)" },
-  { key: "sentiment", title: "Sentiment Agent", badge: "LLM", desc: "Fear & Greed Index + Google News RSS headlines" },
-  { key: "event", title: "Event Monitor", badge: "EVENT", desc: "20s post-news breakout check · 5% cap · max 1/event · controlled by Super" },
-  { key: "super", title: "Super Agent", badge: "LLM", desc: "Synthesizes TA + Sentiment & approves/blocks Event Monitor proposals" },
-  { key: "execution", title: "Execution Agent", badge: "NON-LLM", desc: "ISOLATED margin, S/R limit entries, SL/TP & risk gates" },
-];
 
 export function AgentsView({
   palette,
@@ -40,35 +33,15 @@ export function AgentsView({
   const [expandedRunKey, setExpandedRunKey] = useState<string | null>(null);
   const [openPrompts, setOpenPrompts] = useState<Record<string, boolean>>({});
   const [statusFilter, setStatusFilter] = useState<"taken" | "skipped" | "all">("taken");
+  const [categoryFilter, setCategoryFilter] = useState<"ALL" | RunCategory>("ALL");
   const [coinFilter, setCoinFilter] = useState<string>("ALL");
-  const [showFlow, setShowFlow] = useState<boolean>(true);
-
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem("agents_flow_expanded");
-      if (saved === "0") setShowFlow(false);
-    } catch {
-      // ignore
-    }
-  }, []);
-
-  const toggleFlow = () => {
-    setShowFlow((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem("agents_flow_expanded", next ? "1" : "0");
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-  };
 
   const availableCoins = Array.from(new Set(decisionRuns.map((r) => r.symbol))).sort();
   const filteredRuns = decisionRuns.filter((run) => {
     const taken = isOrderTakenRun(run);
     if (statusFilter === "taken" && !taken) return false;
     if (statusFilter === "skipped" && taken) return false;
+    if (categoryFilter !== "ALL" && getRunCategory(run) !== categoryFilter) return false;
     if (coinFilter !== "ALL" && run.symbol !== coinFilter) return false;
     return true;
   });
@@ -134,7 +107,9 @@ export function AgentsView({
             {decisionRuns.length}
           </div>
           <div className="text-[10px] mt-0.5 truncate" style={{ color: palette.textSubtle }}>
-            {decisionRuns.filter((r) => r.isAuto).length} auto · {decisionRuns.filter((r) => !r.isAuto).length} manual
+            {decisionRuns.filter((r) => getRunCategory(r) === "auto").length} auto ·{" "}
+            {decisionRuns.filter((r) => getRunCategory(r) === "manual").length} manual ·{" "}
+            {decisionRuns.filter((r) => getRunCategory(r) === "event").length} event
           </div>
         </div>
 
@@ -154,154 +129,6 @@ export function AgentsView({
         </div>
       </div>
 
-      {/* Vertical Native Pipeline Flow Diagram (Foldable) */}
-      <div
-        className="rounded-[18px] border p-3.5 space-y-2.5"
-        style={{ backgroundColor: palette.surface, borderColor: palette.border }}
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
-              Pipeline Flow Diagram
-            </h2>
-            <p className="text-[11px] mt-0.5" style={{ color: palette.textSubtle }}>
-              Auto starts at Coin Analyser; Manual starts at TA + Sentiment.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={toggleFlow}
-            className="shrink-0 flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition active:scale-95"
-            style={{
-              backgroundColor: palette.surfaceAlt,
-              borderColor: palette.border,
-              color: palette.text,
-            }}
-          >
-            {showFlow ? "Hide" : "Show"}
-            {showFlow ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-          </button>
-        </div>
-
-        {!showFlow && (
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-1">
-            {FLOW_NODES.map((n, idx) => (
-              <div key={n.key} className="flex items-center gap-1.5 shrink-0">
-                {idx > 0 && <span className="text-[10px]" style={{ color: palette.textSubtle }}>→</span>}
-                <span
-                  className="px-2 py-1 rounded-lg border text-[10px] font-bold"
-                  style={{
-                    backgroundColor: palette.surfaceAlt,
-                    borderColor: palette.border,
-                    color: palette.textMuted,
-                  }}
-                >
-                  {n.title} ({byAgent[n.key]?.total ?? 0})
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {showFlow && (
-          <>
-            <div className="grid grid-cols-2 gap-2">
-              <div
-                className="rounded-xl border p-2.5 text-center"
-                style={{ backgroundColor: palette.surfaceAccent, borderColor: palette.primary }}
-              >
-                <div className="text-[12px] font-extrabold" style={{ color: palette.primary }}>
-                  Auto Trigger
-                </div>
-                <div className="text-[10px]" style={{ color: palette.textMuted }}>
-                  Auto Pick / Schedule
-                </div>
-              </div>
-              <div
-                className="rounded-xl border p-2.5 text-center"
-                style={{ backgroundColor: palette.surfaceAlt, borderColor: palette.border }}
-              >
-                <div className="text-[12px] font-extrabold" style={{ color: palette.text }}>
-                  Manual Trigger
-                </div>
-                <div className="text-[10px]" style={{ color: palette.textMuted }}>
-                  Selected USDT pair
-                </div>
-              </div>
-            </div>
-
-            <div className="flex flex-col items-center gap-1.5">
-              {FLOW_NODES.map((node, idx) => {
-                const stat = byAgent[node.key];
-                return (
-                  <div key={node.key} className="w-full flex flex-col items-center">
-                    {idx > 0 && (
-                      <ArrowDown className="w-4 h-4 mb-1.5" style={{ color: palette.textSubtle }} />
-                    )}
-                    <div
-                      className="w-full rounded-[14px] border p-3"
-                      style={{
-                        backgroundColor: palette.surfaceAlt,
-                        borderColor: node.key === "scanner" ? palette.primary : palette.border,
-                        borderStyle: node.key === "scanner" ? "dashed" : "solid",
-                      }}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[14px] font-extrabold" style={{ color: palette.text }}>
-                          {node.title}
-                        </span>
-                        <span
-                          className="text-[9px] font-extrabold px-1.5 py-0.5 rounded-md shrink-0"
-                          style={{
-                            backgroundColor: node.badge === "NON-LLM" ? palette.surface : palette.surfaceAccent,
-                            color: node.badge === "NON-LLM" ? palette.textMuted : palette.primary,
-                          }}
-                        >
-                          {node.badge}
-                        </span>
-                      </div>
-                      <p className="text-[11px] mt-1 leading-snug" style={{ color: palette.textMuted }}>
-                        {node.desc}
-                      </p>
-                      <div
-                        className="flex flex-wrap gap-x-3 gap-y-1 border-t mt-2 pt-2 text-[11px]"
-                        style={{ borderColor: palette.border, color: palette.textSubtle }}
-                      >
-                        <span>
-                          Runs: <strong style={{ color: palette.text }}>{stat?.total ?? 0}</strong>
-                        </span>
-                        <span>
-                          Conf:{" "}
-                          <strong style={{ color: palette.text }}>
-                            {stat?.total ? `${(stat.avgConf * 100).toFixed(0)}%` : "—"}
-                          </strong>
-                        </span>
-                        {node.key !== "execution" && (
-                          <>
-                            <span>
-                              Tok: <strong style={{ color: palette.text }}>{fmtTokens(stat?.totalTokens ?? 0)}</strong>
-                            </span>
-                            <span>
-                              Cost: <strong style={{ color: palette.success }}>{fmtCost(stat?.totalCostUsd ?? 0)}</strong>
-                            </span>
-                            <span>
-                              Lat:{" "}
-                              <strong style={{ color: palette.text }}>
-                                {stat?.avgLatencyMs ? `${stat.avgLatencyMs}ms` : "—"}
-                              </strong>
-                            </span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </>
-        )}
-      </div>
-
       {/* Prompt, Token & Cost Inspector */}
       <div
         className="rounded-[18px] border p-3.5 space-y-2.5"
@@ -313,7 +140,7 @@ export function AgentsView({
               Prompt, Token &amp; Cost Inspector
             </h2>
             <p className="text-[11px] mt-0.5 leading-snug" style={{ color: palette.textSubtle }}>
-              Filter below to inspect executed orders or review HOLD / skipped runs.
+              Filter by status, category, or coin to inspect prompts and token spend.
             </p>
           </div>
           <button
@@ -358,6 +185,34 @@ export function AgentsView({
           })}
         </div>
 
+        <div className="grid grid-cols-4 gap-1.5">
+          {(
+            [
+              { key: "ALL", label: "All Types" },
+              { key: "auto", label: "Auto Pick" },
+              { key: "manual", label: "Manual" },
+              { key: "event", label: "Event" },
+            ] as const
+          ).map((cat) => {
+            const active = categoryFilter === cat.key;
+            return (
+              <button
+                key={cat.key}
+                type="button"
+                onClick={() => setCategoryFilter(cat.key)}
+                className="py-1.5 rounded-[8px] border text-[10px] font-bold transition"
+                style={{
+                  backgroundColor: active ? palette.surfaceAccent : palette.surfaceAlt,
+                  borderColor: active ? palette.primary : palette.border,
+                  color: active ? palette.primary : palette.textMuted,
+                }}
+              >
+                {cat.label}
+              </button>
+            );
+          })}
+        </div>
+
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
           {["ALL", ...availableCoins].map((coin) => {
             const active = coinFilter === coin;
@@ -389,6 +244,8 @@ export function AgentsView({
           <div className="space-y-2">
             {filteredRuns.map((run) => {
               const isOpen = expandedRunKey === run.key;
+              const category = getRunCategory(run);
+              const categoryLabel = category === "event" ? "EVENT" : category === "auto" ? "AUTO" : "MANUAL";
               const runTokens = run.allSteps.reduce((acc, s) => acc + (s.totalTokens ?? 0), 0);
               const runCost = run.allSteps.reduce((acc, s) => acc + (s.costUsd ?? 0), 0);
               const hasUsage = run.allSteps.some((s) => s.totalTokens != null);
@@ -410,9 +267,12 @@ export function AgentsView({
                         </span>
                         <span
                           className="text-[9px] font-extrabold px-1.5 py-0.5 rounded-md"
-                          style={{ backgroundColor: palette.surfaceAccent, color: palette.primary }}
+                          style={{
+                            backgroundColor: category === "event" ? palette.warningBg : palette.surfaceAccent,
+                            color: category === "event" ? palette.warning : palette.primary,
+                          }}
                         >
-                          {run.isAuto ? "AUTO" : "MANUAL"}
+                          {categoryLabel}
                         </span>
                       </div>
                       <div className="text-[11px] mt-0.5 truncate" style={{ color: palette.textSubtle }}>
