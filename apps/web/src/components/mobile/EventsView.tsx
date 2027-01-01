@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CalendarClock, Loader2, Plus, RefreshCw, ShieldAlert, Trash2, X, Zap } from "lucide-react";
 import type { Palette } from "@/lib/theme";
 import { apiDelete, apiGet, apiPatch, apiPost } from "@/lib/api";
@@ -64,7 +64,16 @@ export function EventsView({ palette, onActiveChange, onRefreshDashboard }: Prop
     notes: "",
   });
 
+  const onActiveChangeRef = useRef(onActiveChange);
+  const inFlightRef = useRef(false);
+
+  useEffect(() => {
+    onActiveChangeRef.current = onActiveChange;
+  }, [onActiveChange]);
+
   const loadEvents = useCallback(async (silent = false) => {
+    if (silent && inFlightRef.current) return;
+    inFlightRef.current = true;
     if (!silent) setLoading(true);
     try {
       const res = (await apiGet("/api/events")) as any;
@@ -74,14 +83,15 @@ export function EventsView({ palette, onActiveChange, onRefreshDashboard }: Prop
         setActiveEvents(active);
         setUpcomingEvents(Array.isArray(res.upcomingEvents) ? res.upcomingEvents : []);
         setRecentEvents(Array.isArray(res.recentEvents) ? res.recentEvents : []);
-        onActiveChange?.(active.length > 0);
+        onActiveChangeRef.current?.(active.length > 0);
       }
     } catch (err: any) {
       if (!silent) setMsg({ text: err?.message ?? "Failed to load events", isError: true });
     } finally {
+      inFlightRef.current = false;
       setLoading(false);
     }
-  }, [onActiveChange]);
+  }, []);
 
   useEffect(() => {
     void loadEvents();

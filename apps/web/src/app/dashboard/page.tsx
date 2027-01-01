@@ -101,6 +101,10 @@ export default function DashboardPage() {
     }
   }, []);
 
+  const handleRefreshSilent = useCallback(() => {
+    void load({ silent: true });
+  }, [load]);
+
   useEffect(() => {
     if (authLoading) return;
     if (!user) {
@@ -269,8 +273,8 @@ export default function DashboardPage() {
           {activeTab === "events" && (
             <EventsView
               palette={palette}
-              onActiveChange={(active) => setHasActiveEvent(active)}
-              onRefreshDashboard={() => void load({ silent: true })}
+              onActiveChange={setHasActiveEvent}
+              onRefreshDashboard={handleRefreshSilent}
             />
           )}
 
