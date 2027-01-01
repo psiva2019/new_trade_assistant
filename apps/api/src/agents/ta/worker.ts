@@ -4,6 +4,7 @@ import { query } from "../../db/client";
 import { loadAgentContext } from "../context";
 import { aiVote, hold, AgentVote } from "../ai";
 import { getWorkerConnection } from "../../bull/queues";
+import { computeSupportResistance } from "../sr";
 
 interface TaJobData {
   userId: string;
@@ -57,6 +58,7 @@ async function runTa(job: Job<TaJobData>): Promise<TaResult> {
       const ema50Arr = new EMA({ period: 50, values: closes }).result as number[];
 
       const price = closes[closes.length - 1];
+      const sr = computeSupportResistance(raw, price);
       const rsi = rsiArr[rsiArr.length - 1];
       const macd = macdArr[macdArr.length - 1];
       const bb = bbArr[bbArr.length - 1];
@@ -66,10 +68,15 @@ async function runTa(job: Job<TaJobData>): Promise<TaResult> {
       const fmt = (n: unknown) => (typeof n === "number" && Number.isFinite(n) ? n.toFixed(4) : "n/a");
       const recentCloses = closes.slice(-5).map((c) => c.toFixed(2)).join(", ");
       const recentVolumes = volumes.slice(-5).map((v) => v.toFixed(2)).join(", ");
+      const supList = sr.supports.map((z) => `${z.price.toFixed(4)}(x${z.touches})`).join(", ") || "none";
+      const resList = sr.resistances.map((z) => `${z.price.toFixed(4)}(x${z.touches})`).join(", ") || "none";
 
       const prompt = [
         `Technical analysis request for ${symbol} on ${interval} candles.`,
         `Last price: ${price}`,
+        `ATR(14): ${fmt(sr.atr)} (${sr.atrPct.toFixed(2)}%)`,
+        `Support zones: ${supList}`,
+        `Resistance zones: ${resList}`,
         `RSI(14): ${fmt(rsi)}`,
         `MACD: line=${fmt(macd?.MACD)} signal=${fmt(macd?.signal)} histogram=${fmt(macd?.histogram)}`,
         `Bollinger(20,2): upper=${fmt(bb?.upper)} middle=${fmt(bb?.middle)} lower=${fmt(bb?.lower)}`,
@@ -77,7 +84,7 @@ async function runTa(job: Job<TaJobData>): Promise<TaResult> {
         `Last 5 closes: ${recentCloses}`,
         `Last 5 volumes: ${recentVolumes}`,
         `High(highs last 20): ${fmt(Math.max(...highs.slice(-20)))} Low(lows last 20): ${fmt(Math.min(...lows.slice(-20)))}`,
-        `Give a BUY/SELL/HOLD vote with confidence 0-1 and concise reasoning.`,
+        `Consider current support/resistance proximity carefully: avoid BUY directly into strong resistance or SELL directly into strong support. Give a BUY/SELL/HOLD vote with confidence 0-1 and concise reasoning.`,
       ].join("\n");
 
       vote = await aiVote(ai, prompt, {

@@ -4,7 +4,7 @@ export const userRoleEnum = pgEnum("user_role", ["user", "admin"]);
 export const binanceModeEnum = pgEnum("binance_mode", ["SPOT", "FUTURES", "BOTH"]);
 export const decisionSideEnum = pgEnum("decision_side", ["BUY", "SELL", "LONG", "SHORT", "HOLD"]);
 export const agentEnum = pgEnum("agent", ["scanner", "super", "ta", "sentiment", "execution", "reporter"]);
-export const positionStatusEnum = pgEnum("position_status", ["open", "closed"]);
+export const positionStatusEnum = pgEnum("position_status", ["pending", "open", "closed", "canceled"]);
 export const orderStatusEnum = pgEnum("order_status", ["NEW", "PARTIALLY_FILLED", "FILLED", "CANCELED", "REJECTED"]);
 
 export const users = pgTable("users", {
@@ -76,8 +76,16 @@ export const positions = pgTable("positions", {
   entryPrice: numeric("entry_price", { precision: 20, scale: 8 }).notNull(),
   quantity: numeric("quantity", { precision: 20, scale: 8 }).notNull(),
   leverage: integer("leverage").notNull().default(1),
+  entryOrderId: text("entry_order_id"),
+  marginType: text("margin_type"),
   slPrice: numeric("sl_price", { precision: 20, scale: 8 }),
   tpPrice: numeric("tp_price", { precision: 20, scale: 8 }),
+  slPlaced: boolean("sl_placed").notNull().default(false),
+  tpPlaced: boolean("tp_placed").notNull().default(false),
+  slOrderId: text("sl_order_id"),
+  tpOrderId: text("tp_order_id"),
+  protectionError: text("protection_error"),
+  srNote: text("sr_note"),
   status: positionStatusEnum("status").notNull().default("open"),
   pnl: numeric("pnl", { precision: 20, scale: 8 }).notNull().default("0"),
   openedAt: timestamp("opened_at").defaultNow().notNull(),

@@ -1590,17 +1590,50 @@ function DashboardContent({
                         >
                           {market}
                         </span>
+                        {market === "FUTURES" && p.marginType && (
+                          <div className="mt-1 text-[10px] font-semibold text-indigo-600">{p.marginType}</div>
+                        )}
                       </td>
                       <td className={`px-4 py-3 text-sm font-medium ${sideColor(p.side === "LONG" ? "BUY" : p.side === "SHORT" ? "SELL" : p.side)}`}>{p.side}</td>
                       <td className="px-4 py-3 text-xs text-gray-600">{p.leverage ?? 1}x</td>
-                      <td className="px-4 py-3 text-sm text-gray-700">{p.entryPrice.toFixed(2)}</td>
+                      <td className="px-4 py-3 text-sm text-gray-700" title={p.srNote ?? undefined}>{p.entryPrice.toFixed(4)}</td>
                       <td className="px-4 py-3 text-sm text-gray-700">
-                        {p.markPrice != null ? p.markPrice.toFixed(2) : "—"}
+                        {p.markPrice != null ? p.markPrice.toFixed(4) : "—"}
                       </td>
                       <td className="px-4 py-3 text-sm text-gray-700">{p.quantity.toFixed(6)}</td>
-                      <td className="px-4 py-3 text-sm text-gray-700">{p.slPrice !== null ? p.slPrice.toFixed(2) : "—"}</td>
-                      <td className="px-4 py-3 text-sm text-gray-700">{p.tpPrice !== null ? p.tpPrice.toFixed(2) : "—"}</td>
-                      <td className={`px-4 py-3 text-sm font-medium ${statusColor(p.status)}`}>{p.status}</td>
+                      <td className="px-4 py-3 text-sm text-gray-700" title={p.protectionError ?? undefined}>
+                        {p.slPrice !== null ? (
+                          <span className="inline-flex items-center gap-1">
+                            {p.slPrice.toFixed(4)}
+                            {isOpen && (
+                              <span
+                                className={`text-[10px] font-bold ${p.slPlaced ? "text-green-600" : "text-amber-600"}`}
+                                title={p.slPlaced ? "SL active on Binance" : (p.protectionError ?? "SL not placed on Binance yet")}
+                              >
+                                {p.slPlaced ? "✓" : "⚠"}
+                              </span>
+                            )}
+                          </span>
+                        ) : "—"}
+                      </td>
+                      <td className="px-4 py-3 text-sm text-gray-700" title={p.protectionError ?? undefined}>
+                        {p.tpPrice !== null ? (
+                          <span className="inline-flex items-center gap-1">
+                            {p.tpPrice.toFixed(4)}
+                            {isOpen && (
+                              <span
+                                className={`text-[10px] font-bold ${p.tpPlaced ? "text-green-600" : "text-amber-600"}`}
+                                title={p.tpPlaced ? "TP active on Binance" : (p.protectionError ?? "TP not placed on Binance yet")}
+                              >
+                                {p.tpPlaced ? "✓" : "⚠"}
+                              </span>
+                            )}
+                          </span>
+                        ) : "—"}
+                      </td>
+                      <td className={`px-4 py-3 text-sm font-medium ${p.status === "pending" ? "text-amber-600" : p.status === "canceled" ? "text-gray-400" : statusColor(p.status)}`}>
+                        {p.status}
+                      </td>
                       <td className={`px-4 py-3 text-sm font-semibold ${pnlColor(displayPnl)}`}>
                         <div>
                           {displayPnl >= 0 ? "+" : ""}

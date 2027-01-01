@@ -3,6 +3,13 @@ import { query } from "../../db/client";
 import { loadAgentContext } from "../context";
 import { getWorkerConnection } from "../../bull/queues";
 import { sendExpoPush } from "../../lib/push";
+import {
+  computeSupportResistance,
+  computeTradePlan,
+  parseStepDecimals,
+  roundDownToStep,
+} from "../sr";
+import { placeSpotProtection, placeFuturesProtection } from "../protection";
 
 interface ExecutionJobData {
   userId: string;
@@ -13,27 +20,6 @@ interface ExecutionJobData {
   reasoning: string;
   traceId?: string;
   binanceMode?: "SPOT" | "FUTURES" | "BOTH";
-}
-
-function decimalsFromStep(stepSize: string): number {
-  const frac = stepSize.split(".")[1] ?? "";
-  return Math.min(frac.replace(/0+$/, "").length, 8);
-}
-
-function roundDownToStep(value: number, stepSize: string): string {
-  const step = Number(stepSize);
-  if (!Number.isFinite(step) || step <= 0) return value.toFixed(8);
-  const decimals = decimalsFromStep(stepSize);
-  const n = Math.floor(value / step + 1e-12) * step;
-  return n.toFixed(decimals);
-}
-
-function roundPriceToTick(value: number, tickSize: string): string {
-  const tick = Number(tickSize);
-  if (!Number.isFinite(tick) || tick <= 0) return value.toFixed(2);
-  const decimals = decimalsFromStep(tickSize);
-  const n = Math.round(value / tick) * tick;
-  return n.toFixed(decimals);
 }
 
 async function recordExecutionTrace(
@@ -74,10 +60,31 @@ async function runSpotExecution(
     return { executed: false, skipped: true, market: "SPOT", reason };
   };
 
+  // Cancel resting LIMIT entry order if closing before it filled
+  if (action === "CLOSE_LONG" && existing?.status === "pending") {
+    if (existing.entry_order_id) {
+      await ctx.binance.spotCancelOrder(symbol, existing.entry_order_id).catch(() => {});
+    }
+    await query(
+      "UPDATE positions SET status = 'canceled', closed_at = NOW() WHERE id = $1",
+      [existing.id]
+    );
+    await markTraceExecuted(userId, symbol, traceId);
+    await recordExecutionTrace(
+      userId,
+      symbol,
+      "HOLD",
+      confidence,
+      `[SPOT] Canceled pending LIMIT BUY #${existing.entry_order_id ?? "?"} for ${symbol} due to SELL signal`,
+      runId
+    );
+    return { executed: true, market: "SPOT", canceledPending: true, symbol };
+  }
+
   let account = await ctx.binance.account();
   let balances: any[] = account.balances || [];
   const asset = symbol.endsWith("USDT") ? symbol.slice(0, -4) : symbol;
-  let freeUsdt = Number(balances.find((b) => b.asset === "USDT")?.free ?? 0);
+  const freeUsdt = Number(balances.find((b) => b.asset === "USDT")?.free ?? 0);
   let freeBase = Number(balances.find((b) => b.asset === asset)?.free ?? 0);
 
   // When closing an existing Spot LONG, cancel open OCO/SL/TP orders first so the base balance is unlocked
@@ -93,8 +100,8 @@ async function runSpotExecution(
   }
 
   const priceRes = await ctx.binance.get<{ price: string }>("/api/v3/ticker/price", { symbol });
-  const price = Number(priceRes.price);
-  if (!Number.isFinite(price) || price <= 0) return skip("No valid price available");
+  const livePrice = Number(priceRes.price);
+  if (!Number.isFinite(livePrice) || livePrice <= 0) return skip("No valid price available");
 
   const info = (await ctx.binance.exchangeInfo(symbol)) as any;
   const symbolInfo = info?.symbols?.[0];
@@ -112,9 +119,30 @@ async function runSpotExecution(
   const minQty = Number(lot?.minQty ?? 0);
   const minNotional = Number(notional?.minNotional ?? 10);
 
+  // For new entries: compute S/R-aware LIMIT price, SL, and TP
+  let plan: ReturnType<typeof computeTradePlan> | null = null;
+  let sizingPrice = livePrice;
+  if (action === "OPEN_LONG") {
+    let klines: unknown[][] = [];
+    try {
+      klines = await ctx.binance.klines(symbol, "1h", 100);
+    } catch {
+      klines = [];
+    }
+    const sr = computeSupportResistance(klines, livePrice);
+    plan = computeTradePlan({
+      side: "BUY",
+      currentPrice: livePrice,
+      sr,
+      risk: { slPct: ctx.risk.slPct, tpPct: ctx.risk.tpPct },
+      tickSize,
+    });
+    sizingPrice = plan.entryPrice > 0 ? plan.entryPrice : livePrice;
+  }
+
   let bumpedToMinNotional = false;
   let targetNotional = freeUsdt * (ctx.risk.maxAllocationPct / 100);
-  // Ensure the entry is large enough that even the SL limit order (below entry + fee + 0.3% cushion) clears minNotional
+  // Ensure the entry is large enough that even the SL limit order (below entry + fee + cushion) clears minNotional
   const slNotionalFactor = 1 + (Math.max(0, ctx.risk.slPct) + 1.5) / 100;
   const minEntryForOco = minNotional * slNotionalFactor;
   if (action === "OPEN_LONG" && targetNotional < minEntryForOco) {
@@ -132,9 +160,9 @@ async function runSpotExecution(
     }
   }
 
-  let rawQty =
+  const rawQty =
     action === "OPEN_LONG"
-      ? targetNotional / price
+      ? targetNotional / sizingPrice
       : Math.min(Number(existing.quantity), freeBase);
 
   let quantity = roundDownToStep(rawQty, stepSize);
@@ -146,95 +174,113 @@ async function runSpotExecution(
     action === "OPEN_LONG" &&
     Number.isFinite(stepNum) &&
     stepNum > 0 &&
-    qtyNum * price < minNotional &&
-    (qtyNum + stepNum) * price <= freeUsdt
+    qtyNum * sizingPrice < minNotional &&
+    (qtyNum + stepNum) * sizingPrice <= freeUsdt
   ) {
     qtyNum = qtyNum + stepNum;
-    quantity = qtyNum.toFixed(decimalsFromStep(stepSize));
+    quantity = qtyNum.toFixed(parseStepDecimals(stepSize));
     bumpedToMinNotional = true;
   }
 
   if (!Number.isFinite(qtyNum) || qtyNum <= 0 || qtyNum < minQty) {
     return skip(`Quantity ${quantity} below minimum ${minQty}`);
   }
-  const notionalValue = qtyNum * price;
+  const notionalValue = qtyNum * sizingPrice;
   if (notionalValue < minNotional) {
     return skip(`Order notional ${notionalValue.toFixed(2)} USDT below minimum ${minNotional} USDT`);
   }
 
-  const order = (await ctx.binance.placeOrder(symbol, side, "MARKET", quantity)) as any;
-  const filledQty = Number(order.executedQty ?? qtyNum);
-  const quoteQty = Number(order.cummulativeQuoteQty ?? filledQty * price);
-  const avgPrice = filledQty > 0 && quoteQty > 0 ? quoteQty / filledQty : price;
+  // Entries use LIMIT GTC anchored to Support/Resistance; closes stay MARKET for guaranteed exit
+  const orderType: "LIMIT" | "MARKET" = action === "OPEN_LONG" && plan ? "LIMIT" : "MARKET";
+  const order = (await ctx.binance.placeOrder(
+    symbol,
+    side,
+    orderType,
+    quantity,
+    orderType === "LIMIT" && plan ? plan.entryPriceStr : undefined
+  )) as any;
 
-  const orderRows = (await query(
+  const exchangeOrderId = String(order.orderId ?? "");
+  const orderStatus = String(order.status ?? "NEW").toUpperCase();
+  const executedQty = Number(order.executedQty ?? 0);
+  const quoteQty = Number(order.cummulativeQuoteQty ?? 0);
+  const avgPrice =
+    executedQty > 0 && quoteQty > 0
+      ? quoteQty / executedQty
+      : orderType === "LIMIT" && plan
+        ? plan.entryPrice
+        : livePrice;
+
+  await query(
     `INSERT INTO orders (user_id, market, exchange_order_id, symbol, side, type, price, quantity, status, filled_qty)
-     VALUES ($1, 'SPOT', $2, $3, $4, 'MARKET', $5, $6, $7, $8) RETURNING id`,
-    [userId, String(order.orderId ?? ""), symbol, side, avgPrice, quantity, order.status ?? "NEW", filledQty]
-  )) as any[];
-  const orderId = orderRows[0].id;
+     VALUES ($1, 'SPOT', $2, $3, $4, $5, $6, $7, $8, $9)`,
+    [userId, exchangeOrderId, symbol, side, orderType, avgPrice, quantity, orderStatus, executedQty]
+  );
 
   let positionNote = "";
-  if (action === "OPEN_LONG") {
-    const tickNum = Number(tickSize);
-    const tpStr = roundPriceToTick(avgPrice * (1 + ctx.risk.tpPct / 100), tickSize);
-    const slStr = roundPriceToTick(avgPrice * (1 - ctx.risk.slPct / 100), tickSize);
-    const slLimitRaw = Math.min(
-      avgPrice * (1 - ctx.risk.slPct / 100) * 0.997,
-      Number(slStr) - (Number.isFinite(tickNum) && tickNum > 0 ? tickNum : 0)
-    );
-    const slLimitStr = roundPriceToTick(slLimitRaw, tickSize);
-    const slPrice = Number(slStr);
-    const tpPrice = Number(tpStr);
+  let pushEvent: "ENTRY" | "CLOSE" | "SL_TP_FAILED" = action === "OPEN_LONG" ? "ENTRY" : "CLOSE";
+  let pushTitle = `[SPOT] ${side} ${symbol}`;
 
-    // Re-read freeBase after the MARKET BUY fills so base-asset fees don't cause OCO -2010 insufficient balance
-    let ocoQtyNum = filledQty;
-    try {
-      const freshAcc = await ctx.binance.account();
-      const freshFree = Number((freshAcc.balances || []).find((b: any) => b.asset === asset)?.free ?? filledQty);
-      if (Number.isFinite(freshFree) && freshFree > 0) {
-        ocoQtyNum = Math.min(filledQty, freshFree);
-      }
-    } catch {
-      // Fall back to filledQty
-    }
-    const ocoQty = roundDownToStep(ocoQtyNum, stepSize);
+  if (action === "OPEN_LONG" && plan) {
+    const slPrice = ctx.risk.slPct > 0 ? plan.slPrice : null;
+    const tpPrice = ctx.risk.tpPct > 0 ? plan.tpPrice : null;
+    const isFilled = orderStatus === "FILLED" || executedQty >= qtyNum * 0.999;
 
-    let slTpNote = "";
-    if (ctx.risk.slPct > 0 && ctx.risk.tpPct > 0) {
-      if (
-        Number(ocoQty) >= minQty &&
-        Number(ocoQty) * Number(slLimitStr) >= minNotional &&
-        tpPrice > avgPrice &&
-        slPrice < avgPrice &&
-        Number(slLimitStr) < slPrice
-      ) {
-        try {
-          const oco = await ctx.binance.placeSpotOcoOrder(
-            symbol,
-            ocoQty,
-            tpStr,
-            slStr,
-            slLimitStr
-          );
-          slTpNote = ` [OCO #${oco?.orderListId ?? "?"} placed: SL ${slStr} (lim ${slLimitStr}) / TP ${tpStr} qty ${ocoQty}]`;
-        } catch (err: any) {
-          slTpNote = ` [OCO FAILED: ${String(err?.message ?? "error").slice(0, 140)}]`;
-        }
-      } else {
-        slTpNote = ` [OCO skipped: qty ${ocoQty} or limit notional ${(Number(ocoQty) * Number(slLimitStr)).toFixed(2)} below min ${minNotional}]`;
+    if (isFilled) {
+      const filledQty = executedQty > 0 ? executedQty : qtyNum;
+      const prot = await placeSpotProtection({
+        binance: ctx.binance,
+        symbol,
+        targetQty: filledQty,
+        slPrice,
+        tpPrice,
+        stepSize,
+        tickSize,
+        minQty,
+        minNotional,
+      });
+
+      const posQty = prot.qtyUsed && prot.qtyUsed > 0 ? prot.qtyUsed : filledQty;
+      await query(
+        `INSERT INTO positions
+          (user_id, market, symbol, side, entry_price, quantity, leverage, margin_type, entry_order_id,
+           sl_price, tp_price, sl_placed, tp_placed, sl_order_id, tp_order_id, protection_error, sr_note, status)
+         VALUES ($1, 'SPOT', $2, 'LONG', $3, $4, 1, 'SPOT', $5, $6, $7, $8, $9, $10, $11, $12, $13, 'open')`,
+        [
+          userId,
+          symbol,
+          avgPrice,
+          posQty,
+          exchangeOrderId,
+          slPrice,
+          tpPrice,
+          prot.slPlaced,
+          prot.tpPlaced,
+          prot.slOrderId,
+          prot.tpOrderId,
+          prot.errors.length > 0 ? prot.errors.join("; ").slice(0, 400) : null,
+          plan.reasoning,
+        ]
+      );
+      positionNote = `opened SPOT LONG ${filledQty} @ ${avgPrice} (SL ${slPrice ?? "off"} / TP ${tpPrice ?? "off"})${prot.note}`;
+      if ((slPrice !== null && !prot.slPlaced) || (tpPrice !== null && !prot.tpPlaced)) {
+        pushEvent = "SL_TP_FAILED";
+        pushTitle = `[SPOT] SL/TP FAILED · ${symbol}`;
       }
     } else {
-      slTpNote = " [SL/TP disabled (0%)]";
+      // Resting LIMIT BUY order: monitor.ts will promote to open and immediately attach OCO on fill
+      await query(
+        `INSERT INTO positions
+          (user_id, market, symbol, side, entry_price, quantity, leverage, margin_type, entry_order_id,
+           sl_price, tp_price, sl_placed, tp_placed, sr_note, status)
+         VALUES ($1, 'SPOT', $2, 'LONG', $3, $4, 1, 'SPOT', $5, $6, $7, false, false, $8, 'pending')`,
+        [userId, symbol, plan.entryPrice, qtyNum, exchangeOrderId, slPrice, tpPrice, plan.reasoning]
+      );
+      positionNote = `placed SPOT LIMIT BUY ${quantity} @ ${plan.entryPriceStr} (awaiting fill; planned SL ${plan.slPriceStr} / TP ${plan.tpPriceStr}) · ${plan.reasoning}`;
+      pushTitle = `[SPOT] LIMIT BUY ${symbol}`;
     }
-
-    await query(
-      `INSERT INTO positions (user_id, market, symbol, side, entry_price, quantity, leverage, sl_price, tp_price, status)
-       VALUES ($1, 'SPOT', $2, 'LONG', $3, $4, 1, $5, $6, 'open')`,
-      [userId, symbol, avgPrice, Number(ocoQty) > 0 ? Number(ocoQty) : filledQty, slPrice, tpPrice]
-    );
-    positionNote = `opened SPOT LONG ${filledQty} @ ${avgPrice.toFixed(2)} (SL ${slStr} / TP ${tpStr})${slTpNote}`;
   } else {
+    const filledQty = executedQty > 0 ? executedQty : qtyNum;
     const entry = Number(existing.entry_price);
     const closedQty = Math.min(Number(existing.quantity), filledQty);
     const pnl = (avgPrice - entry) * closedQty;
@@ -242,7 +288,7 @@ async function runSpotExecution(
       "UPDATE positions SET status = 'closed', pnl = $2, closed_at = NOW() WHERE id = $1",
       [existing.id, pnl]
     );
-    positionNote = `closed SPOT LONG ${closedQty} @ ${avgPrice.toFixed(2)} pnl=${pnl.toFixed(2)} USDT`;
+    positionNote = `closed SPOT LONG ${closedQty} @ ${avgPrice.toFixed(4)} pnl=${pnl.toFixed(2)} USDT`;
   }
 
   const allocNote = bumpedToMinNotional
@@ -254,26 +300,26 @@ async function runSpotExecution(
     symbol,
     side,
     confidence,
-    `[SPOT] Order ${order.orderId} ${order.status ?? "NEW"}: ${positionNote}${allocNote}. Risk: alloc ${ctx.risk.maxAllocationPct}% SL ${ctx.risk.slPct}% TP ${ctx.risk.tpPct}%. ${reasoning}`,
+    `[SPOT] Order ${exchangeOrderId} (${orderType}) ${orderStatus}: ${positionNote}${allocNote}. Risk: alloc ${ctx.risk.maxAllocationPct}% SL ${ctx.risk.slPct}% TP ${ctx.risk.tpPct}%. ${reasoning}`,
     runId
   );
   void sendExpoPush(userId, {
-    eventType: action === "OPEN_LONG" ? "ENTRY" : "CLOSE",
-    title: `[SPOT] ${side} ${symbol}`,
+    eventType: pushEvent,
+    title: pushTitle,
     body: positionNote,
-    data: { market: "SPOT", symbol, side, orderId: String(order.orderId ?? "") },
+    data: { market: "SPOT", symbol, side, orderType, orderId: exchangeOrderId },
   });
 
   return {
     executed: true,
     market: "SPOT",
-    orderId,
-    exchangeOrderId: order.orderId,
+    orderType,
+    exchangeOrderId,
     symbol,
     side,
     avgPrice,
-    filledQty,
-    status: order.status,
+    filledQty: executedQty,
+    status: orderStatus,
     position: positionNote,
   };
 }
@@ -290,7 +336,30 @@ async function runFuturesExecution(
     return { executed: false, skipped: true, market: "FUTURES", reason };
   };
 
+  // Cancel resting LIMIT entry order if opposite signal arrives before fill
+  if (!action.startsWith("OPEN_") && existing?.status === "pending") {
+    if (existing.entry_order_id) {
+      await ctx.binance.futuresCancelOrder(symbol, existing.entry_order_id).catch(() => {});
+    }
+    await query(
+      "UPDATE positions SET status = 'canceled', closed_at = NOW() WHERE id = $1",
+      [existing.id]
+    );
+    await markTraceExecuted(userId, symbol, traceId);
+    await recordExecutionTrace(
+      userId,
+      symbol,
+      "HOLD",
+      confidence,
+      `[FUTURES] Canceled pending LIMIT ${existing.side} #${existing.entry_order_id ?? "?"} for ${symbol} due to ${side} signal`,
+      runId
+    );
+    return { executed: true, market: "FUTURES", canceledPending: true, symbol };
+  }
+
   const isOpen = action === "OPEN_LONG" || action === "OPEN_SHORT";
+  const posSide: "LONG" | "SHORT" =
+    action === "OPEN_LONG" || action === "CLOSE_LONG" ? "LONG" : "SHORT";
   const leverage = Math.max(1, Math.min(20, Math.floor(ctx.risk.maxLeverage || 1)));
 
   const info = (await ctx.binance.futuresExchangeInfo(symbol)) as any;
@@ -301,7 +370,10 @@ async function runFuturesExecution(
   }
 
   const filters: any[] = symbolInfo.filters || [];
-  const lot = filters.find((f) => f.filterType === "LOT_SIZE" || f.filterType === "MARKET_LOT_SIZE");
+  // Prefer exact LOT_SIZE for LIMIT entries (fallback to MARKET_LOT_SIZE only if missing)
+  const lot =
+    filters.find((f) => f.filterType === "LOT_SIZE") ||
+    filters.find((f) => f.filterType === "MARKET_LOT_SIZE");
   const priceFilter = filters.find((f) => f.filterType === "PRICE_FILTER");
   const minNotionalFilter = filters.find((f) => f.filterType === "MIN_NOTIONAL");
   const stepSize = lot?.stepSize ?? "0.001";
@@ -310,13 +382,38 @@ async function runFuturesExecution(
   const minNotional = Number(minNotionalFilter?.notional ?? minNotionalFilter?.minNotional ?? 5);
 
   const priceRes = await ctx.binance.futuresPrice(symbol);
-  const price = Number(priceRes.price);
-  if (!Number.isFinite(price) || price <= 0) return skip("No valid futures price available");
+  const livePrice = Number(priceRes.price);
+  if (!Number.isFinite(livePrice) || livePrice <= 0) return skip("No valid futures price available");
 
+  // Detect Hedge Mode once so entries and exits pass the right parameters
+  let hedgeMode = false;
+  try {
+    const mode = await ctx.binance.futuresGetPositionMode();
+    hedgeMode = mode.dualSidePosition;
+  } catch {
+    hedgeMode = false;
+  }
+  const positionSide = hedgeMode ? posSide : undefined;
+
+  let plan: ReturnType<typeof computeTradePlan> | null = null;
+  let sizingPrice = livePrice;
   let rawQty: number;
   let maxNotionalAvailable = Infinity;
   let bumpedToMinNotional = false;
+
   if (isOpen) {
+    // 1. STRICTLY enforce ISOLATED margin mode (never trade in CROSSED mode)
+    try {
+      await ctx.binance.futuresSetMarginType(symbol, "ISOLATED");
+    } catch (err: any) {
+      const msg = String(err?.message ?? "");
+      // -4046: "No need to change margin type" (already ISOLATED)
+      if (!/-4046|no need to change margin type/i.test(msg)) {
+        return skip(`Refusing entry — failed to enforce ISOLATED margin mode: ${msg.slice(0, 140)}`);
+      }
+    }
+
+    // 2. Verify balance & set leverage
     const fBalances = await ctx.binance.futuresBalance();
     const usdt = (Array.isArray(fBalances) ? fBalances : []).find((b) => b.asset === "USDT");
     const available = Number(usdt?.availableBalance ?? 0);
@@ -326,12 +423,33 @@ async function runFuturesExecution(
     try {
       await ctx.binance.futuresSetLeverage(symbol, leverage);
     } catch (err: any) {
-      // -4028: Leverage not modified; continue if already set, otherwise skip for safety
       const msg = String(err?.message ?? "");
       if (!/-4028|not modified/i.test(msg)) {
         return skip(`Failed to set ${leverage}x leverage: ${msg.slice(0, 120)}`);
       }
     }
+
+    // 3. Compute S/R-aware LIMIT entry, SL, and TP from Futures klines
+    let klines: unknown[][] = [];
+    try {
+      klines = await ctx.binance.futuresKlines(symbol, "1h", 100);
+    } catch {
+      try {
+        klines = await ctx.binance.klines(symbol, "1h", 100);
+      } catch {
+        klines = [];
+      }
+    }
+    const sr = computeSupportResistance(klines, livePrice);
+    plan = computeTradePlan({
+      side,
+      currentPrice: livePrice,
+      sr,
+      risk: { slPct: ctx.risk.slPct, tpPct: ctx.risk.tpPct },
+      tickSize,
+    });
+    sizingPrice = plan.entryPrice > 0 ? plan.entryPrice : livePrice;
+
     const marginUsdt = available * (ctx.risk.maxAllocationPct / 100);
     maxNotionalAvailable = available * leverage;
     let targetNotional = marginUsdt * leverage;
@@ -349,18 +467,21 @@ async function runFuturesExecution(
         );
       }
     }
-    rawQty = targetNotional / price;
+    rawQty = targetNotional / sizingPrice;
   } else {
     // Close tracked position quantity (capped to live exchange size if available)
     rawQty = Number(existing.quantity);
     try {
       const risks = await ctx.binance.futuresPositionRisk(symbol);
-      const live = (Array.isArray(risks) ? risks : []).find((r) => r.symbol === symbol);
+      const live = (Array.isArray(risks) ? risks : []).find((r) => {
+        if (r?.symbol !== symbol) return false;
+        if (hedgeMode) return r?.positionSide === posSide;
+        return true;
+      });
       const liveAbs = Math.abs(Number(live?.positionAmt ?? 0));
       if (Number.isFinite(liveAbs) && liveAbs > 0) {
         rawQty = Math.min(rawQty, liveAbs);
       } else if (live) {
-        // Position already closed on exchange; sync DB cleanly
         await query(
           "UPDATE positions SET status = 'closed', closed_at = NOW() WHERE id = $1",
           [existing.id]
@@ -368,7 +489,7 @@ async function runFuturesExecution(
         return skip(`Position ${symbol} was already flat on Futures — synced DB to closed`);
       }
     } catch {
-      // Fall back to tracked DB quantity if positionRisk fetch fails
+      // Fall back to tracked DB quantity
     }
   }
 
@@ -379,107 +500,112 @@ async function runFuturesExecution(
     isOpen &&
     Number.isFinite(stepNum) &&
     stepNum > 0 &&
-    qtyNum * price < minNotional &&
-    (qtyNum + stepNum) * price <= maxNotionalAvailable
+    qtyNum * sizingPrice < minNotional &&
+    (qtyNum + stepNum) * sizingPrice <= maxNotionalAvailable
   ) {
     qtyNum = qtyNum + stepNum;
-    quantity = qtyNum.toFixed(decimalsFromStep(stepSize));
+    quantity = qtyNum.toFixed(parseStepDecimals(stepSize));
     bumpedToMinNotional = true;
   }
   if (!Number.isFinite(qtyNum) || qtyNum <= 0 || qtyNum < minQty) {
     return skip(`Quantity ${quantity} below futures minimum ${minQty}`);
   }
-  const notionalValue = qtyNum * price;
+  const notionalValue = qtyNum * sizingPrice;
   if (isOpen && notionalValue < minNotional) {
     return skip(`Order notional ${notionalValue.toFixed(2)} USDT below futures minimum ${minNotional} USDT`);
   }
 
-  const order = (await ctx.binance.futuresPlaceOrder(symbol, side, "MARKET", quantity, {
-    reduceOnly: !isOpen,
+  // New Futures entries use LIMIT GTC anchored to S/R; closes use MARKET for guaranteed exit
+  const orderType: "LIMIT" | "MARKET" = isOpen && plan ? "LIMIT" : "MARKET";
+  const order = (await ctx.binance.futuresPlaceOrder(symbol, side, orderType, quantity, {
+    price: orderType === "LIMIT" && plan ? plan.entryPriceStr : undefined,
+    timeInForce: orderType === "LIMIT" ? "GTC" : undefined,
+    reduceOnly: !isOpen && !positionSide,
+    positionSide,
   })) as any;
 
-  const filledQty = Number(order.executedQty ?? 0) > 0 ? Number(order.executedQty) : qtyNum;
-  const avgPrice = Number(order.avgPrice ?? 0) > 0 ? Number(order.avgPrice) : price;
+  const exchangeOrderId = String(order.orderId ?? "");
+  const orderStatus = String(order.status ?? "NEW").toUpperCase();
+  const executedQty = Number(order.executedQty ?? 0);
+  const avgPrice =
+    Number(order.avgPrice ?? 0) > 0
+      ? Number(order.avgPrice)
+      : orderType === "LIMIT" && plan
+        ? plan.entryPrice
+        : livePrice;
 
-  const orderRows = (await query(
+  await query(
     `INSERT INTO orders (user_id, market, exchange_order_id, symbol, side, type, price, quantity, status, filled_qty)
-     VALUES ($1, 'FUTURES', $2, $3, $4, 'MARKET', $5, $6, $7, $8) RETURNING id`,
-    [userId, String(order.orderId ?? ""), symbol, side, avgPrice, quantity, order.status ?? "NEW", filledQty]
-  )) as any[];
-  const orderId = orderRows[0].id;
+     VALUES ($1, 'FUTURES', $2, $3, $4, $5, $6, $7, $8, $9)`,
+    [userId, exchangeOrderId, symbol, side, orderType, avgPrice, quantity, orderStatus, executedQty]
+  );
 
   let positionNote = "";
-  let slTpNote = "";
+  let pushEvent: "ENTRY" | "CLOSE" | "SL_TP_FAILED" = isOpen ? "ENTRY" : "CLOSE";
+  let pushTitle = `[FUTURES ISOLATED ${leverage}x] ${side} ${symbol}`;
 
-  if (isOpen) {
-    const posSide = action === "OPEN_LONG" ? "LONG" : "SHORT";
-    const exitSide: "BUY" | "SELL" = posSide === "LONG" ? "SELL" : "BUY";
-    const slPriceRaw =
-      posSide === "LONG"
-        ? avgPrice * (1 - ctx.risk.slPct / 100)
-        : avgPrice * (1 + ctx.risk.slPct / 100);
-    const tpPriceRaw =
-      posSide === "LONG"
-        ? avgPrice * (1 + ctx.risk.tpPct / 100)
-        : avgPrice * (1 - ctx.risk.tpPct / 100);
-    const slStr = roundPriceToTick(slPriceRaw, tickSize);
-    const tpStr = roundPriceToTick(tpPriceRaw, tickSize);
-    const slPrice = Number(slStr);
-    const tpPrice = Number(tpStr);
+  if (isOpen && plan) {
+    const slPrice = ctx.risk.slPct > 0 ? plan.slPrice : null;
+    const tpPrice = ctx.risk.tpPct > 0 ? plan.tpPrice : null;
+    const isFilled = orderStatus === "FILLED" || executedQty >= qtyNum * 0.999;
 
-    await query(
-      `INSERT INTO positions (user_id, market, symbol, side, entry_price, quantity, leverage, sl_price, tp_price, status)
-       VALUES ($1, 'FUTURES', $2, $3, $4, $5, $6, $7, $8, 'open')`,
-      [userId, symbol, posSide, avgPrice, filledQty, leverage, slPrice, tpPrice]
-    );
+    if (isFilled) {
+      const filledQty = executedQty > 0 ? executedQty : qtyNum;
+      const prot = await placeFuturesProtection({
+        binance: ctx.binance,
+        symbol,
+        posSide,
+        filledQty,
+        slPrice,
+        tpPrice,
+        stepSize,
+        tickSize,
+      });
 
-    // Best-effort protective reduce-only SL & TP conditional algo orders (POST /fapi/v1/algoOrder)
-    const slTpParts: string[] = [];
-    if (ctx.risk.slPct > 0) {
-      const slValid = posSide === "LONG" ? slPrice < avgPrice : slPrice > avgPrice;
-      if (slValid) {
-        try {
-          const slOrder = await ctx.binance.futuresPlaceConditionalOrder(
-            symbol,
-            exitSide,
-            "STOP_MARKET",
-            quantity,
-            slStr,
-            "MARK_PRICE"
-          );
-          slTpParts.push(`SL ${slStr} placed (#${slOrder?.algoId ?? slOrder?.orderId ?? "?"})`);
-        } catch (err: any) {
-          slTpParts.push(`SL FAILED (${String(err?.message ?? "error").slice(0, 140)})`);
-        }
-      } else {
-        slTpParts.push(`SL skipped (invalid trigger ${slStr} vs ${avgPrice.toFixed(2)})`);
+      await query(
+        `INSERT INTO positions
+          (user_id, market, symbol, side, entry_price, quantity, leverage, margin_type, entry_order_id,
+           sl_price, tp_price, sl_placed, tp_placed, sl_order_id, tp_order_id, protection_error, sr_note, status)
+         VALUES ($1, 'FUTURES', $2, $3, $4, $5, $6, 'ISOLATED', $7, $8, $9, $10, $11, $12, $13, $14, $15, 'open')`,
+        [
+          userId,
+          symbol,
+          posSide,
+          avgPrice,
+          filledQty,
+          leverage,
+          exchangeOrderId,
+          slPrice,
+          tpPrice,
+          prot.slPlaced,
+          prot.tpPlaced,
+          prot.slOrderId,
+          prot.tpOrderId,
+          prot.errors.length > 0 ? prot.errors.join("; ").slice(0, 400) : null,
+          plan.reasoning,
+        ]
+      );
+      positionNote = `opened FUTURES ISOLATED ${posSide} ${leverage}x ${filledQty} @ ${avgPrice} (SL ${slPrice ?? "off"} / TP ${tpPrice ?? "off"})${prot.note}`;
+      if ((slPrice !== null && !prot.slPlaced) || (tpPrice !== null && !prot.tpPlaced)) {
+        pushEvent = "SL_TP_FAILED";
+        pushTitle = `[FUTURES] SL/TP FAILED · ${symbol}`;
       }
+    } else {
+      // Resting LIMIT entry: monitor.ts will promote to open & attach algo SL/TP once filled
+      await query(
+        `INSERT INTO positions
+          (user_id, market, symbol, side, entry_price, quantity, leverage, margin_type, entry_order_id,
+           sl_price, tp_price, sl_placed, tp_placed, sr_note, status)
+         VALUES ($1, 'FUTURES', $2, $3, $4, $5, $6, 'ISOLATED', $7, $8, $9, false, false, $10, 'pending')`,
+        [userId, symbol, posSide, plan.entryPrice, qtyNum, leverage, exchangeOrderId, slPrice, tpPrice, plan.reasoning]
+      );
+      positionNote = `placed FUTURES ISOLATED LIMIT ${posSide} ${leverage}x ${quantity} @ ${plan.entryPriceStr} (awaiting fill; planned SL ${plan.slPriceStr} / TP ${plan.tpPriceStr}) · ${plan.reasoning}`;
+      pushTitle = `[FUTURES ISOLATED ${leverage}x] LIMIT ${posSide} ${symbol}`;
     }
-    if (ctx.risk.tpPct > 0) {
-      const tpValid = posSide === "LONG" ? tpPrice > avgPrice : tpPrice < avgPrice;
-      if (tpValid) {
-        try {
-          const tpOrder = await ctx.binance.futuresPlaceConditionalOrder(
-            symbol,
-            exitSide,
-            "TAKE_PROFIT_MARKET",
-            quantity,
-            tpStr,
-            "MARK_PRICE"
-          );
-          slTpParts.push(`TP ${tpStr} placed (#${tpOrder?.algoId ?? tpOrder?.orderId ?? "?"})`);
-        } catch (err: any) {
-          slTpParts.push(`TP FAILED (${String(err?.message ?? "error").slice(0, 140)})`);
-        }
-      } else {
-        slTpParts.push(`TP skipped (invalid trigger ${tpStr} vs ${avgPrice.toFixed(2)})`);
-      }
-    }
-    slTpNote = slTpParts.length > 0 ? ` [${slTpParts.join(", ")}]` : "";
-    positionNote = `opened FUTURES ${posSide} ${leverage}x ${filledQty} @ ${avgPrice.toFixed(2)} (SL ${slStr} / TP ${tpStr})${slTpNote}`;
   } else {
     // Cancel any leftover conditional SL/TP algo orders after closing the Futures position
     await ctx.binance.futuresCancelAllOpenOrders(symbol).catch(() => {});
+    const filledQty = executedQty > 0 ? executedQty : qtyNum;
     const entry = Number(existing.entry_price);
     const closedQty = Math.min(Number(existing.quantity), filledQty);
     const pnl =
@@ -490,7 +616,7 @@ async function runFuturesExecution(
       "UPDATE positions SET status = 'closed', pnl = $2, closed_at = NOW() WHERE id = $1",
       [existing.id, pnl]
     );
-    positionNote = `closed FUTURES ${existing.side} ${closedQty} @ ${avgPrice.toFixed(2)} pnl=${pnl.toFixed(2)} USDT`;
+    positionNote = `closed FUTURES ${existing.side} ${closedQty} @ ${avgPrice.toFixed(4)} pnl=${pnl.toFixed(2)} USDT`;
   }
 
   const allocNote = bumpedToMinNotional
@@ -502,27 +628,28 @@ async function runFuturesExecution(
     symbol,
     side,
     confidence,
-    `[FUTURES] Order ${order.orderId} ${order.status ?? "NEW"}: ${positionNote}${allocNote}. Risk: alloc ${ctx.risk.maxAllocationPct}% lev ${leverage}x SL ${ctx.risk.slPct}% TP ${ctx.risk.tpPct}%. ${reasoning}`,
+    `[FUTURES ISOLATED] Order ${exchangeOrderId} (${orderType}) ${orderStatus}: ${positionNote}${allocNote}. Risk: alloc ${ctx.risk.maxAllocationPct}% lev ${leverage}x SL ${ctx.risk.slPct}% TP ${ctx.risk.tpPct}%. ${reasoning}`,
     runId
   );
   void sendExpoPush(userId, {
-    eventType: isOpen ? "ENTRY" : "CLOSE",
-    title: `[FUTURES ${leverage}x] ${side} ${symbol}`,
+    eventType: pushEvent,
+    title: pushTitle,
     body: positionNote,
-    data: { market: "FUTURES", symbol, side, leverage, orderId: String(order.orderId ?? "") },
+    data: { market: "FUTURES", symbol, side, leverage, marginType: "ISOLATED", orderType, orderId: exchangeOrderId },
   });
 
   return {
     executed: true,
     market: "FUTURES",
-    orderId,
-    exchangeOrderId: order.orderId,
+    marginType: "ISOLATED",
+    orderType,
+    exchangeOrderId,
     symbol,
     side,
     leverage,
     avgPrice,
-    filledQty,
-    status: order.status,
+    filledQty: executedQty,
+    status: orderStatus,
     position: positionNote,
   };
 }
@@ -540,15 +667,15 @@ async function runExecution(job: Job<ExecutionJobData>) {
   // Risk gate 1: kill-switch
   if (ctx.paused) return skip("Kill-switch active (trading paused)");
 
-  // Risk gate 2: load open positions across Spot + Futures combined
-  const openPositions = (await query(
-    "SELECT * FROM positions WHERE user_id = $1 AND status = 'open' ORDER BY opened_at ASC",
+  // Risk gate 2: load open AND pending positions across Spot + Futures combined
+  const activePositions = (await query(
+    "SELECT * FROM positions WHERE user_id = $1 AND status IN ('open', 'pending') ORDER BY opened_at ASC",
     [userId]
   )) as any[];
 
-  const existing = openPositions.find((p) => p.symbol === symbol);
+  const existing = activePositions.find((p) => p.symbol === symbol);
 
-  // If a position is already open for this symbol, manage/close it on the SAME market it was opened on.
+  // If a position/pending order is already active for this symbol, manage/close it on the SAME market.
   if (existing) {
     const posMarket: "SPOT" | "FUTURES" = existing.market === "FUTURES" ? "FUTURES" : "SPOT";
     if (existing.side === "LONG" && side === "SELL") {
@@ -559,18 +686,14 @@ async function runExecution(job: Job<ExecutionJobData>) {
     if (existing.side === "SHORT" && side === "BUY" && posMarket === "FUTURES") {
       return runFuturesExecution(ctx, job.data, existing, "CLOSE_SHORT");
     }
-    return skip(`Open ${posMarket} ${existing.side} position already exists for ${symbol}`);
+    return skip(`${existing.status.toUpperCase()} ${posMarket} ${existing.side} already exists for ${symbol}`);
   }
 
-  // Opening a new position: enforce maxOpenPositions across Spot + Futures combined.
-  if (openPositions.length >= ctx.risk.maxOpenPositions) {
-    return skip(`Max open positions reached (${openPositions.length}/${ctx.risk.maxOpenPositions})`);
+  // Opening a new position: enforce maxOpenPositions across Spot + Futures combined (open + pending).
+  if (activePositions.length >= ctx.risk.maxOpenPositions) {
+    return skip(`Max open positions reached (${activePositions.length}/${ctx.risk.maxOpenPositions})`);
   }
 
-  // Deterministic routing by effectiveMode:
-  // - SPOT: BUY -> Spot LONG (SELL skips)
-  // - FUTURES: BUY -> Futures LONG, SELL -> Futures SHORT
-  // - BOTH: BUY -> Spot LONG (no liquidation risk), SELL -> Futures SHORT
   if (effectiveMode === "SPOT") {
     if (side === "BUY") return runSpotExecution(ctx, job.data, undefined, "OPEN_LONG");
     return skip(`No open SPOT position to close for ${symbol}`);
@@ -585,7 +708,7 @@ async function runExecution(job: Job<ExecutionJobData>) {
     );
   }
 
-  // BOTH mode
+  // BOTH mode: BUY -> Spot LONG (no liquidation risk), SELL -> Futures SHORT (ISOLATED)
   if (side === "BUY") {
     return runSpotExecution(ctx, job.data, undefined, "OPEN_LONG");
   }

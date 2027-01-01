@@ -97,7 +97,7 @@ async function runScanner(job: Job<ScannerJobData>) {
   }
 
   const openRows = (await query(
-    "SELECT symbol FROM positions WHERE user_id = $1 AND status = 'open'",
+    "SELECT symbol FROM positions WHERE user_id = $1 AND status IN ('open', 'pending')",
     [userId]
   )) as any[];
   const openCount = openRows.length;

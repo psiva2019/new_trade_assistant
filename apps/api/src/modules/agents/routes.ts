@@ -164,7 +164,9 @@ export function agentRoutes(app: FastifyInstance, prefix = "") {
       const userId = (request.user as { sub: string }).sub;
       const limit = limitFromQuery(request.query);
       const rows = (await query(
-        `SELECT id, market, symbol, side, entry_price, quantity, leverage, sl_price, tp_price, status, pnl, opened_at, closed_at
+        `SELECT id, market, symbol, side, entry_price, quantity, leverage, margin_type, entry_order_id,
+                sl_price, tp_price, sl_placed, tp_placed, sl_order_id, tp_order_id, protection_error, sr_note,
+                status, pnl, opened_at, closed_at
          FROM positions WHERE user_id = $1 ORDER BY opened_at DESC LIMIT $2`,
         [userId, limit]
       )) as any[];
@@ -253,8 +255,16 @@ export function agentRoutes(app: FastifyInstance, prefix = "") {
             markPrice,
             quantity,
             leverage,
+            marginType: r.margin_type ?? (market === "SPOT" ? "SPOT" : null),
+            entryOrderId: r.entry_order_id ?? null,
             slPrice: r.sl_price !== null ? Number(r.sl_price) : null,
             tpPrice: r.tp_price !== null ? Number(r.tp_price) : null,
+            slPlaced: Boolean(r.sl_placed),
+            tpPlaced: Boolean(r.tp_placed),
+            slOrderId: r.sl_order_id ?? null,
+            tpOrderId: r.tp_order_id ?? null,
+            protectionError: r.protection_error ?? null,
+            srNote: r.sr_note ?? null,
             status: r.status,
             pnl,
             unrealizedPnl,

@@ -47,7 +47,7 @@ async function buildAutoPickStatus(userId: string) {
        (
          SELECT COUNT(*)::int
          FROM positions p
-         WHERE p.user_id = us.user_id AND p.status = 'open'
+         WHERE p.user_id = us.user_id AND p.status IN ('open', 'pending')
        ) AS open_positions
      FROM user_settings us
      WHERE us.user_id = $1`,

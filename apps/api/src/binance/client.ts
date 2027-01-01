@@ -244,6 +244,29 @@ export class BinanceClient {
     };
   }
 
+  async futuresKlines(symbol: string, interval = "1h", limit = 100) {
+    return this.futuresGet<unknown[][]>("/fapi/v1/klines", {
+      symbol,
+      interval,
+      limit,
+    });
+  }
+
+  async futuresSetMarginType(symbol: string, marginType: "ISOLATED" | "CROSSED") {
+    return this.signedFutures<any>("POST", "/fapi/v1/marginType", {
+      symbol,
+      marginType,
+    });
+  }
+
+  async futuresGetPositionMode(): Promise<{ dualSidePosition: boolean }> {
+    const res = await this.signedFutures<{ dualSidePosition?: boolean | string }>(
+      "GET",
+      "/fapi/v1/positionSide/dual"
+    );
+    return { dualSidePosition: res?.dualSidePosition === true || res?.dualSidePosition === "true" };
+  }
+
   async futuresSetLeverage(symbol: string, leverage: number) {
     return this.signedFutures<any>("POST", "/fapi/v1/leverage", {
       symbol,
@@ -251,21 +274,59 @@ export class BinanceClient {
     });
   }
 
+  async futuresGetOrder(symbol: string, orderId: string | number) {
+    return this.signedFutures<any>("GET", "/fapi/v1/order", { symbol, orderId: String(orderId) });
+  }
+
+  async futuresCancelOrder(symbol: string, orderId: string | number) {
+    return this.signedFutures<any>("DELETE", "/fapi/v1/order", { symbol, orderId: String(orderId) });
+  }
+
+  async futuresOpenOrders(symbol?: string) {
+    return this.signedFutures<any[]>("GET", "/fapi/v1/openOrders", symbol ? { symbol } : undefined);
+  }
+
+  async futuresOpenAlgoOrders(symbol?: string): Promise<any[]> {
+    try {
+      const res = await this.signedFutures<any>(
+        "GET",
+        "/fapi/v1/openAlgoOrders",
+        symbol ? { symbol } : undefined
+      );
+      return Array.isArray(res) ? res : Array.isArray(res?.orders) ? res.orders : [];
+    } catch (err: any) {
+      if (/\(404\)/.test(String(err?.message ?? ""))) return [];
+      throw err;
+    }
+  }
+
   async futuresPlaceOrder(
     symbol: string,
     side: "BUY" | "SELL",
     type: "MARKET" | "LIMIT" | "STOP_MARKET" | "TAKE_PROFIT_MARKET",
-    quantity: string,
+    quantity: string | undefined,
     opts?: {
       price?: string;
       stopPrice?: string;
       reduceOnly?: boolean;
+      closePosition?: boolean;
+      positionSide?: "LONG" | "SHORT";
       timeInForce?: string;
       workingType?: "MARK_PRICE" | "CONTRACT_PRICE";
     }
   ) {
-    const params: Params = { symbol, side, type, quantity };
-    if (opts?.reduceOnly) params.reduceOnly = "true";
+    const params: Params = { symbol, side, type };
+    if (opts?.positionSide) {
+      params.positionSide = opts.positionSide;
+    }
+    if (opts?.closePosition) {
+      params.closePosition = "true";
+    } else if (quantity !== undefined) {
+      params.quantity = quantity;
+      if (opts?.reduceOnly && !opts?.positionSide) {
+        params.reduceOnly = "true";
+      }
+    }
     if (type === "LIMIT") {
       params.price = opts?.price;
       params.timeInForce = opts?.timeInForce ?? "GTC";
@@ -327,6 +388,14 @@ export class BinanceClient {
     return this.signed<any[]>("GET", "/api/v3/openOrders", { symbol });
   }
 
+  async spotGetOrder(symbol: string, orderId: string | number) {
+    return this.signed<any>("GET", "/api/v3/order", { symbol, orderId: String(orderId) });
+  }
+
+  async spotCancelOrder(symbol: string, orderId: string | number) {
+    return this.signed<any>("DELETE", "/api/v3/order", { symbol, orderId: String(orderId) });
+  }
+
   async spotTickerPrice(symbol?: string) {
     if (symbol) {
       return this.get<{ symbol: string; price: string }>("/api/v3/ticker/price", { symbol });
@@ -364,32 +433,48 @@ export class BinanceClient {
 
   /**
    * Place a USD-M Futures conditional SL/TP order via the Algo Order API (POST /fapi/v1/algoOrder).
+   * Supports closePosition=true (recommended; mutually exclusive with quantity & reduceOnly)
+   * and Hedge Mode positionSide (mutually exclusive with reduceOnly).
    * Falls back to legacy POST /fapi/v1/order only if the endpoint returns 404 (older testnet).
    */
   async futuresPlaceConditionalOrder(
     symbol: string,
     side: "BUY" | "SELL",
     type: "STOP_MARKET" | "TAKE_PROFIT_MARKET",
-    quantity: string,
+    quantity: string | undefined,
     triggerPrice: string,
-    workingType: "MARK_PRICE" | "CONTRACT_PRICE" = "MARK_PRICE"
+    workingType: "MARK_PRICE" | "CONTRACT_PRICE" = "MARK_PRICE",
+    opts?: { closePosition?: boolean; positionSide?: "LONG" | "SHORT" }
   ) {
+    const params: Params = {
+      algoType: "CONDITIONAL",
+      symbol,
+      side,
+      type,
+      triggerPrice,
+      workingType,
+    };
+    if (opts?.positionSide) {
+      params.positionSide = opts.positionSide;
+    }
+    if (opts?.closePosition) {
+      params.closePosition = "true";
+    } else if (quantity !== undefined) {
+      params.quantity = quantity;
+      if (!opts?.positionSide) {
+        params.reduceOnly = "true";
+      }
+    }
+
     try {
-      return await this.signedFutures<any>("POST", "/fapi/v1/algoOrder", {
-        algoType: "CONDITIONAL",
-        symbol,
-        side,
-        type,
-        triggerPrice,
-        quantity,
-        reduceOnly: "true",
-        workingType,
-      });
+      return await this.signedFutures<any>("POST", "/fapi/v1/algoOrder", params);
     } catch (err: any) {
       if (/\(404\)/.test(String(err?.message ?? ""))) {
-        return this.futuresPlaceOrder(symbol, side, type, quantity, {
+        return this.futuresPlaceOrder(symbol, side, type, opts?.closePosition ? undefined : quantity, {
           stopPrice: triggerPrice,
-          reduceOnly: true,
+          reduceOnly: !opts?.closePosition && !opts?.positionSide,
+          closePosition: opts?.closePosition,
+          positionSide: opts?.positionSide,
           workingType,
         });
       }

@@ -1,6 +1,11 @@
 import { query } from "../db/client";
 import { loadAgentContext } from "./context";
 import { sendExpoPush } from "../lib/push";
+import { placeSpotProtection, placeFuturesProtection } from "./protection";
+
+const PENDING_TTL_MS = 4 * 60 * 60 * 1000; // Auto-cancel unfilled LIMIT entries after 4 hours
+const REPAIR_COOLDOWN_MS = 5 * 60 * 1000; // Retry missing SL/TP protection at most every 5 minutes
+const repairCooldowns = new Map<string, number>();
 
 function classifyExit(
   side: "LONG" | "SHORT",
@@ -21,19 +26,54 @@ function classifyExit(
   return { eventType: "CLOSE", label: "CLOSED" };
 }
 
+async function fetchSymbolFilters(
+  ctx: Awaited<ReturnType<typeof loadAgentContext>>,
+  market: "SPOT" | "FUTURES",
+  symbol: string
+): Promise<{ stepSize: string; tickSize: string; minQty: number; minNotional: number }> {
+  if (market === "SPOT") {
+    const info = (await ctx.binance.exchangeInfo(symbol)) as any;
+    const filters: any[] = info?.symbols?.[0]?.filters || [];
+    const lot = filters.find((f) => f.filterType === "LOT_SIZE");
+    const pf = filters.find((f) => f.filterType === "PRICE_FILTER");
+    const not = filters.find((f) => f.filterType === "NOTIONAL" || f.filterType === "MIN_NOTIONAL");
+    return {
+      stepSize: lot?.stepSize ?? "0.00000001",
+      tickSize: pf?.tickSize ?? "0.01",
+      minQty: Number(lot?.minQty ?? 0),
+      minNotional: Number(not?.minNotional ?? 10),
+    };
+  }
+  const info = (await ctx.binance.futuresExchangeInfo(symbol)) as any;
+  const filters: any[] = info?.symbols?.[0]?.filters || [];
+  const lot =
+    filters.find((f) => f.filterType === "LOT_SIZE") ||
+    filters.find((f) => f.filterType === "MARKET_LOT_SIZE");
+  const pf = filters.find((f) => f.filterType === "PRICE_FILTER");
+  const not = filters.find((f) => f.filterType === "MIN_NOTIONAL");
+  return {
+    stepSize: lot?.stepSize ?? "0.001",
+    tickSize: pf?.tickSize ?? "0.01",
+    minQty: Number(lot?.minQty ?? 0),
+    minNotional: Number(not?.notional ?? not?.minNotional ?? 5),
+  };
+}
+
 /**
- * Checks open Spot and Futures positions against Binance to detect when a TP/SL
- * (or manual exchange exit) has filled, updates the DB, cleans orphaned Futures
- * conditional orders, writes a decision trace, and sends a notification.
+ * Checks pending LIMIT entries and open Spot/Futures positions against Binance:
+ * 1. Promotes filled pending LIMIT entries to 'open' and immediately places real SL/TP orders.
+ * 2. Cancels stale unfilled LIMIT entries after PENDING_TTL_MS (4h).
+ * 3. Repairs missing SL/TP protection on open positions (checking Binance first so manual orders are untouched).
+ * 4. Detects closed positions / TP / SL fills, updates DB, cleans orphaned orders, and pushes alerts.
  */
 export async function monitorOpenPositions(): Promise<void> {
-  const openRows = (await query(
-    "SELECT * FROM positions WHERE status = 'open' ORDER BY opened_at ASC"
+  const activeRows = (await query(
+    "SELECT * FROM positions WHERE status IN ('open', 'pending') ORDER BY opened_at ASC"
   )) as any[];
-  if (openRows.length === 0) return;
+  if (activeRows.length === 0) return;
 
   const byUser = new Map<string, any[]>();
-  for (const row of openRows) {
+  for (const row of activeRows) {
     const uid = String(row.user_id);
     const list = byUser.get(uid);
     if (list) list.push(row);
@@ -48,9 +88,9 @@ export async function monitorOpenPositions(): Promise<void> {
       continue;
     }
 
-    // Fetch Spot account once per user if any Spot positions are open
+    // Fetch Spot account once per user if any OPEN Spot positions exist
     let spotBalances: any[] | null = null;
-    if (positions.some((p) => (p.market ?? "SPOT") === "SPOT")) {
+    if (positions.some((p) => p.status === "open" && (p.market ?? "SPOT") === "SPOT")) {
       try {
         const acc = await ctx.binance.account();
         spotBalances = acc?.balances ?? [];
@@ -69,14 +109,199 @@ export async function monitorOpenPositions(): Promise<void> {
       const tpPrice = pos.tp_price !== null ? Number(pos.tp_price) : null;
 
       try {
+        // --- A. Pending LIMIT entry order monitoring ---
+        if (pos.status === "pending") {
+          const orderId = pos.entry_order_id;
+          if (!orderId) continue;
+
+          const liveOrder =
+            market === "SPOT"
+              ? await ctx.binance.spotGetOrder(symbol, orderId)
+              : await ctx.binance.futuresGetOrder(symbol, orderId);
+
+          const status = String(liveOrder?.status ?? "NEW").toUpperCase();
+          const executedQty = Number(liveOrder?.executedQty ?? 0);
+          const avgFill =
+            market === "SPOT"
+              ? executedQty > 0 && Number(liveOrder?.cummulativeQuoteQty ?? 0) > 0
+                ? Number(liveOrder.cummulativeQuoteQty) / executedQty
+                : entryPrice
+              : Number(liveOrder?.avgPrice ?? 0) > 0
+                ? Number(liveOrder.avgPrice)
+                : entryPrice;
+
+          const ageMs = Date.now() - new Date(pos.opened_at).getTime();
+          const isStale = status === "NEW" && ageMs >= PENDING_TTL_MS;
+
+          if (isStale) {
+            if (market === "SPOT") {
+              await ctx.binance.spotCancelOrder(symbol, orderId).catch(() => {});
+            } else {
+              await ctx.binance.futuresCancelOrder(symbol, orderId).catch(() => {});
+            }
+          }
+
+          if (status === "FILLED" || (isStale && executedQty > 0) || ((status === "CANCELED" || status === "EXPIRED") && executedQty > 0)) {
+            const filledQty = executedQty > 0 ? executedQty : quantity;
+            const filters = await fetchSymbolFilters(ctx, market, symbol);
+
+            // Re-anchor SL/TP percentages relative to real fill price ONLY if planned level drifted across fill
+            let effSl = slPrice;
+            let effTp = tpPrice;
+            if (effSl !== null && ((side === "LONG" && effSl >= avgFill) || (side === "SHORT" && effSl <= avgFill))) {
+              effSl = ctx.risk.slPct > 0
+                ? side === "LONG"
+                  ? avgFill * (1 - ctx.risk.slPct / 100)
+                  : avgFill * (1 + ctx.risk.slPct / 100)
+                : null;
+            }
+            if (effTp !== null && ((side === "LONG" && effTp <= avgFill) || (side === "SHORT" && effTp >= avgFill))) {
+              effTp = ctx.risk.tpPct > 0
+                ? side === "LONG"
+                  ? avgFill * (1 + ctx.risk.tpPct / 100)
+                  : avgFill * (1 - ctx.risk.tpPct / 100)
+                : null;
+            }
+
+            const prot =
+              market === "SPOT"
+                ? await placeSpotProtection({
+                    binance: ctx.binance,
+                    symbol,
+                    targetQty: filledQty,
+                    slPrice: effSl,
+                    tpPrice: effTp,
+                    stepSize: filters.stepSize,
+                    tickSize: filters.tickSize,
+                    minQty: filters.minQty,
+                    minNotional: filters.minNotional,
+                  })
+                : await placeFuturesProtection({
+                    binance: ctx.binance,
+                    symbol,
+                    posSide: side,
+                    filledQty,
+                    slPrice: effSl,
+                    tpPrice: effTp,
+                    stepSize: filters.stepSize,
+                    tickSize: filters.tickSize,
+                  });
+
+            const finalQty = market === "SPOT" && prot.qtyUsed && prot.qtyUsed > 0 ? prot.qtyUsed : filledQty;
+            await query(
+              `UPDATE positions
+               SET status = 'open',
+                   entry_price = $2,
+                   quantity = $3,
+                   sl_price = $4,
+                   tp_price = $5,
+                   sl_placed = $6,
+                   tp_placed = $7,
+                   sl_order_id = $8,
+                   tp_order_id = $9,
+                   protection_error = $10,
+                   opened_at = NOW()
+               WHERE id = $1 AND status = 'pending'`,
+              [
+                pos.id,
+                avgFill,
+                finalQty,
+                effSl,
+                effTp,
+                prot.slPlaced,
+                prot.tpPlaced,
+                prot.slOrderId,
+                prot.tpOrderId,
+                prot.errors.length > 0 ? prot.errors.join("; ").slice(0, 400) : null,
+              ]
+            );
+            await query(
+              "UPDATE orders SET status = 'FILLED', filled_qty = $2, price = $3 WHERE exchange_order_id = $1",
+              [String(orderId), filledQty, avgFill]
+            );
+
+            const note = `[${market}] LIMIT ${side} FILLED: ${filledQty} ${symbol} @ ${avgFill} (SL ${effSl ?? "off"} / TP ${effTp ?? "off"})${prot.note}`;
+            await query(
+              "INSERT INTO decision_traces (user_id, symbol, side, agent, confidence, reasoning, executed) VALUES ($1, $2, $3, 'execution', 1, $4, true)",
+              [userId, symbol, side === "LONG" ? "BUY" : "SELL", note]
+            );
+            const missingProt = (effSl !== null && !prot.slPlaced) || (effTp !== null && !prot.tpPlaced);
+            await sendExpoPush(userId, {
+              eventType: missingProt ? "SL_TP_FAILED" : "ENTRY",
+              title: missingProt ? `[${market}] SL/TP FAILED · ${symbol}` : `[${market}] LIMIT FILLED · ${symbol}`,
+              body: note,
+              data: { market, symbol, side, entryPrice: avgFill, slPlaced: prot.slPlaced, tpPlaced: prot.tpPlaced },
+            });
+          } else if (isStale || status === "CANCELED" || status === "EXPIRED" || status === "REJECTED") {
+            const finalStatus = isStale ? "EXPIRED" : status;
+            await query(
+              "UPDATE positions SET status = 'canceled', closed_at = NOW() WHERE id = $1 AND status = 'pending'",
+              [pos.id]
+            );
+            await query(
+              "UPDATE orders SET status = 'CANCELED' WHERE exchange_order_id = $1",
+              [String(orderId)]
+            );
+            await query(
+              "INSERT INTO decision_traces (user_id, symbol, side, agent, confidence, reasoning) VALUES ($1, $2, 'HOLD', 'execution', 0, $3)",
+              [
+                userId,
+                symbol,
+                `[${market}] Pending LIMIT ${side} #${orderId} ${finalStatus}${isStale ? " (4h TTL expired)" : ""} — canceled`,
+              ]
+            );
+          }
+          continue;
+        }
+
+        // --- B. Open position exit detection ---
         if (market === "SPOT") {
           if (!spotBalances) continue;
           const asset = symbol.endsWith("USDT") ? symbol.slice(0, -4) : symbol;
           const bal = spotBalances.find((b) => b.asset === asset);
           const totalBase = Number(bal?.free ?? 0) + Number(bal?.locked ?? 0);
 
-          // Still holding asset -> still open
-          if (totalBase >= quantity * 0.5) continue;
+          if (totalBase >= quantity * 0.5) {
+            // Still open — repair missing SL/TP if needed (checks Binance open orders first!)
+            const needsSl = slPrice !== null && slPrice > 0 && !pos.sl_placed;
+            const needsTp = tpPrice !== null && tpPrice > 0 && !pos.tp_placed;
+            if (needsSl || needsTp) {
+              const lastTry = repairCooldowns.get(String(pos.id)) ?? 0;
+              if (Date.now() - lastTry >= REPAIR_COOLDOWN_MS) {
+                repairCooldowns.set(String(pos.id), Date.now());
+                const filters = await fetchSymbolFilters(ctx, "SPOT", symbol);
+                const prot = await placeSpotProtection({
+                  binance: ctx.binance,
+                  symbol,
+                  targetQty: Math.min(quantity, totalBase),
+                  slPrice: needsSl ? slPrice : null,
+                  tpPrice: needsTp ? tpPrice : null,
+                  stepSize: filters.stepSize,
+                  tickSize: filters.tickSize,
+                  minQty: filters.minQty,
+                  minNotional: filters.minNotional,
+                });
+                await query(
+                  `UPDATE positions
+                   SET sl_placed = CASE WHEN $2 THEN true ELSE sl_placed END,
+                       tp_placed = CASE WHEN $3 THEN true ELSE tp_placed END,
+                       sl_order_id = COALESCE($4, sl_order_id),
+                       tp_order_id = COALESCE($5, tp_order_id),
+                       protection_error = $6
+                   WHERE id = $1`,
+                  [
+                    pos.id,
+                    prot.slPlaced,
+                    prot.tpPlaced,
+                    prot.slOrderId,
+                    prot.tpOrderId,
+                    prot.errors.length > 0 ? prot.errors.join("; ").slice(0, 400) : null,
+                  ]
+                );
+              }
+            }
+            continue;
+          }
 
           // Double-check no open orders are locking or pending
           try {
@@ -86,7 +311,6 @@ export async function monitorOpenPositions(): Promise<void> {
             continue;
           }
 
-          // Determine actual exit price & USDT commission from Spot SELL fills (weighted avg)
           let exitPrice = entryPrice;
           let exitFeeUsdt = 0;
           let exitQtyTotal = quantity;
@@ -120,17 +344,18 @@ export async function monitorOpenPositions(): Promise<void> {
               exitPrice = Number(ticker.price);
             }
           } catch {
-            // Keep entryPrice fallback if price fetch fails
+            // Keep entryPrice fallback
           }
 
           const pnl = (exitPrice - entryPrice) * exitQtyTotal - exitFeeUsdt;
           const { eventType, label } = classifyExit("LONG", exitPrice, entryPrice, slPrice, tpPrice);
 
+          repairCooldowns.delete(String(pos.id));
           await query(
             "UPDATE positions SET status = 'closed', pnl = $2, closed_at = NOW() WHERE id = $1 AND status = 'open'",
             [pos.id, pnl]
           );
-          const note = `[SPOT] ${label}: closed LONG ${quantity} ${symbol} @ ${exitPrice.toFixed(2)} (entry ${entryPrice.toFixed(2)}) · PnL ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} USDT`;
+          const note = `[SPOT] ${label}: closed LONG ${quantity} ${symbol} @ ${exitPrice.toFixed(4)} (entry ${entryPrice.toFixed(4)}) · PnL ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} USDT`;
           await query(
             "INSERT INTO decision_traces (user_id, symbol, side, agent, confidence, reasoning, executed) VALUES ($1, $2, 'SELL', 'execution', 1, $3, true)",
             [userId, symbol, note]
@@ -138,16 +363,60 @@ export async function monitorOpenPositions(): Promise<void> {
           await sendExpoPush(userId, {
             eventType,
             title: `[SPOT] ${label} · ${symbol}`,
-            body: `Exit ${exitPrice.toFixed(2)} (entry ${entryPrice.toFixed(2)}) · PnL ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} USDT`,
+            body: `Exit ${exitPrice.toFixed(4)} (entry ${entryPrice.toFixed(4)}) · PnL ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} USDT`,
             data: { market: "SPOT", symbol, exitPrice, entryPrice, pnl },
           });
         } else {
-          // FUTURES position check
+          // FUTURES open position check
           const risks = await ctx.binance.futuresPositionRisk(symbol);
-          const live = (Array.isArray(risks) ? risks : []).find((r) => r.symbol === symbol);
+          const live = (Array.isArray(risks) ? risks : []).find((r) => {
+            if (r?.symbol !== symbol) return false;
+            if (r?.positionSide && r.positionSide !== "BOTH") return r.positionSide === side;
+            return true;
+          });
           if (!live) continue;
           const liveAmt = Math.abs(Number(live.positionAmt ?? 0));
-          if (liveAmt > 0) continue;
+
+          if (liveAmt > 0) {
+            // Still open — repair missing SL/TP if needed (checks openAlgoOrders + openOrders first!)
+            const needsSl = slPrice !== null && slPrice > 0 && !pos.sl_placed;
+            const needsTp = tpPrice !== null && tpPrice > 0 && !pos.tp_placed;
+            if (needsSl || needsTp) {
+              const lastTry = repairCooldowns.get(String(pos.id)) ?? 0;
+              if (Date.now() - lastTry >= REPAIR_COOLDOWN_MS) {
+                repairCooldowns.set(String(pos.id), Date.now());
+                const filters = await fetchSymbolFilters(ctx, "FUTURES", symbol);
+                const prot = await placeFuturesProtection({
+                  binance: ctx.binance,
+                  symbol,
+                  posSide: side,
+                  filledQty: liveAmt,
+                  slPrice: needsSl ? slPrice : null,
+                  tpPrice: needsTp ? tpPrice : null,
+                  stepSize: filters.stepSize,
+                  tickSize: filters.tickSize,
+                });
+                await query(
+                  `UPDATE positions
+                   SET sl_placed = CASE WHEN $2 THEN true ELSE sl_placed END,
+                       tp_placed = CASE WHEN $3 THEN true ELSE tp_placed END,
+                       sl_order_id = COALESCE($4, sl_order_id),
+                       tp_order_id = COALESCE($5, tp_order_id),
+                       protection_error = $6
+                   WHERE id = $1`,
+                  [
+                    pos.id,
+                    prot.slPlaced,
+                    prot.tpPlaced,
+                    prot.slOrderId,
+                    prot.tpOrderId,
+                    prot.errors.length > 0 ? prot.errors.join("; ").slice(0, 400) : null,
+                  ]
+                );
+              }
+            }
+            continue;
+          }
 
           // Cancel any remaining orphaned conditional SL/TP algo order
           await ctx.binance.futuresCancelAllOpenOrders(symbol).catch(() => {});
@@ -200,11 +469,12 @@ export async function monitorOpenPositions(): Promise<void> {
                 : (exitPrice - entryPrice) * quantity;
           const { eventType, label } = classifyExit(side, exitPrice, entryPrice, slPrice, tpPrice);
 
+          repairCooldowns.delete(String(pos.id));
           await query(
             "UPDATE positions SET status = 'closed', pnl = $2, closed_at = NOW() WHERE id = $1 AND status = 'open'",
             [pos.id, pnl]
           );
-          const note = `[FUTURES] ${label}: closed ${side} ${quantity} ${symbol} @ ${exitPrice.toFixed(2)} (entry ${entryPrice.toFixed(2)}) · PnL ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} USDT`;
+          const note = `[FUTURES] ${label}: closed ${side} ${quantity} ${symbol} @ ${exitPrice.toFixed(4)} (entry ${entryPrice.toFixed(4)}) · PnL ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} USDT`;
           await query(
             "INSERT INTO decision_traces (user_id, symbol, side, agent, confidence, reasoning, executed) VALUES ($1, $2, $3, 'execution', 1, $4, true)",
             [userId, symbol, side === "LONG" ? "SELL" : "BUY", note]
@@ -212,12 +482,12 @@ export async function monitorOpenPositions(): Promise<void> {
           await sendExpoPush(userId, {
             eventType,
             title: `[FUTURES] ${label} · ${symbol}`,
-            body: `${side} exit ${exitPrice.toFixed(2)} (entry ${entryPrice.toFixed(2)}) · PnL ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} USDT`,
+            body: `${side} exit ${exitPrice.toFixed(4)} (entry ${entryPrice.toFixed(4)}) · PnL ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} USDT`,
             data: { market: "FUTURES", symbol, side, exitPrice, entryPrice, pnl },
           });
         }
       } catch (err: any) {
-        console.warn(`[monitor] failed checking ${market} ${symbol}: ${err?.message ?? err}`);
+        console.warn(`[monitor] failed checking ${market} ${pos.status} ${symbol}: ${err?.message ?? err}`);
       }
     }
   }

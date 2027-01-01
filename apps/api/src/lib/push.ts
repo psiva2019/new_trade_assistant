@@ -5,6 +5,7 @@ export type NotificationEventType =
   | "CLOSE"
   | "TP_HIT"
   | "SL_HIT"
+  | "SL_TP_FAILED"
   | "AUTO_RUN"
   | "TEST";
 
@@ -107,11 +108,16 @@ export async function sendExpoPush(userId: string, payload: PushPayload): Promis
   const ntfyTarget = ntfyTopic ? parseNtfyTarget(ntfyTopic) : null;
   if (ntfyTarget) {
     result.ntfyConfigured = true;
-    const priority = eventType === "SL_HIT" || eventType === "TP_HIT" ? 4 : 3;
+    const priority =
+      eventType === "SL_TP_FAILED"
+        ? 5
+        : eventType === "SL_HIT" || eventType === "TP_HIT"
+          ? 4
+          : 3;
     const tags = [
       eventType === "TP_HIT"
         ? "chart_with_upwards_trend"
-        : eventType === "SL_HIT"
+        : eventType === "SL_HIT" || eventType === "SL_TP_FAILED"
           ? "warning"
           : "robot",
     ];

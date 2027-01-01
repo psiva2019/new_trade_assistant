@@ -150,6 +150,14 @@ async function main() {
         sl_price NUMERIC(20,8),
         tp_price NUMERIC(20,8),
         status VARCHAR(20) NOT NULL DEFAULT 'open',
+        entry_order_id TEXT,
+        margin_type VARCHAR(16),
+        sl_placed BOOLEAN NOT NULL DEFAULT false,
+        tp_placed BOOLEAN NOT NULL DEFAULT false,
+        sl_order_id TEXT,
+        tp_order_id TEXT,
+        protection_error TEXT,
+        sr_note TEXT,
         pnl NUMERIC(20,8) NOT NULL DEFAULT '0',
         opened_at TIMESTAMP DEFAULT NOW(),
         closed_at TIMESTAMP
@@ -160,6 +168,14 @@ async function main() {
       ALTER TABLE positions
       ADD COLUMN IF NOT EXISTS market VARCHAR(10) NOT NULL DEFAULT 'SPOT';
     `);
+    await client.query(`ALTER TABLE positions ADD COLUMN IF NOT EXISTS entry_order_id TEXT;`);
+    await client.query(`ALTER TABLE positions ADD COLUMN IF NOT EXISTS margin_type VARCHAR(16);`);
+    await client.query(`ALTER TABLE positions ADD COLUMN IF NOT EXISTS sl_placed BOOLEAN NOT NULL DEFAULT false;`);
+    await client.query(`ALTER TABLE positions ADD COLUMN IF NOT EXISTS tp_placed BOOLEAN NOT NULL DEFAULT false;`);
+    await client.query(`ALTER TABLE positions ADD COLUMN IF NOT EXISTS sl_order_id TEXT;`);
+    await client.query(`ALTER TABLE positions ADD COLUMN IF NOT EXISTS tp_order_id TEXT;`);
+    await client.query(`ALTER TABLE positions ADD COLUMN IF NOT EXISTS protection_error TEXT;`);
+    await client.query(`ALTER TABLE positions ADD COLUMN IF NOT EXISTS sr_note TEXT;`);
 
     await client.query(`
       CREATE TABLE IF NOT EXISTS orders (
