@@ -539,10 +539,17 @@ export function binanceRoutes(app: FastifyInstance, prefix = "") {
   app.get(`${prefix}/binance/klines/:symbol`, async (request, reply) => {
     const { symbol } = request.params as { symbol: string };
     const { testnet, label } = modeFromQuery(request.query);
-    const q = request.query as { interval?: string; limit?: string };
+    const q = request.query as { interval?: string; limit?: string; market?: string };
+    const market = q.market?.toUpperCase() === "FUTURES" ? "FUTURES" : "SPOT";
+    const interval = q.interval || "1h";
+    const limit = Math.min(Math.max(Number(q.limit) || 100, 10), 250);
     const client = BinanceClient.fromEnv(testnet);
     try {
-      const raw = await client.klines(symbol.toUpperCase(), q.interval || "1h", Number(q.limit) || 10);
+      const sym = symbol.toUpperCase();
+      const raw =
+        market === "FUTURES"
+          ? await client.futuresKlines(sym, interval, limit)
+          : await client.klines(sym, interval, limit);
       const klines = raw.map((k) => ({
         openTime: k[0],
         open: k[1],
@@ -552,9 +559,9 @@ export function binanceRoutes(app: FastifyInstance, prefix = "") {
         volume: k[5],
         closeTime: k[6],
       }));
-      return reply.send({ ok: true, mode: label, symbol: symbol.toUpperCase(), klines });
+      return reply.send({ ok: true, mode: label, market, symbol: sym, interval, klines });
     } catch (err: any) {
-      return reply.status(502).send({ ok: false, mode: label, error: err.message });
+      return reply.status(502).send({ ok: false, mode: label, market, error: err.message });
     }
   });
 

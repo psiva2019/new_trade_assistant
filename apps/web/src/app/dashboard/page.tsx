@@ -1,10 +1,11 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
-import { ArrowRight, LogOut, BarChart3, Settings as SettingsIcon, ShieldAlert, RefreshCw, Play, Loader2, Sparkles, Wallet, Clock } from "lucide-react";
+import { Fragment, useState, useEffect, useCallback, useRef } from "react";
+import { ArrowRight, LogOut, BarChart3, Settings as SettingsIcon, ShieldAlert, RefreshCw, Play, Loader2, Sparkles, Wallet, Clock, ChevronDown, ChevronUp, CandlestickChart } from "lucide-react";
 import { apiGet, apiPost, apiPut, apiDelete, getToken, removeToken } from "@/lib/api";
 import { GlossyCard } from "@/components/GlossyCard";
 import { GlossyButton } from "@/components/GlossyButton";
+import { PositionChart } from "@/components/PositionChart";
 import { useAuth } from "@/context/AuthContext";
 
 interface Decision {
@@ -629,6 +630,9 @@ function DashboardContent({
       active = false;
     };
   }, []);
+  const [expandedCharts, setExpandedCharts] = useState<Record<string, boolean>>({});
+  const toggleChart = (id: string) =>
+    setExpandedCharts((prev) => ({ ...prev, [id]: !prev[id] }));
   const [hoverInfo, setHoverInfo] = useState<{
     symbol: string;
     label: string;
@@ -1573,89 +1577,117 @@ function DashboardContent({
                 <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">TP</th>
                 <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Status</th>
                 <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">PnL (USDT)</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase text-right">Chart</th>
               </tr>
             </thead>
             <tbody>
               {positions.length === 0 ? (
                 <tr>
-                  <td colSpan={11} className="p-8 text-center text-gray-500">No open positions</td>
+                  <td colSpan={12} className="p-8 text-center text-gray-500">No open positions</td>
                 </tr>
               ) : (
                 positions.map((p) => {
                   const market = p.market === "FUTURES" ? "FUTURES" : "SPOT";
                   const isOpen = p.status === "open";
                   const displayPnl = isOpen && typeof p.unrealizedPnl === "number" ? p.unrealizedPnl : p.pnl;
+                  const chartOpen = Boolean(expandedCharts[p.id]);
+                  const chartTestnet = balances?.testnet ?? livePnl?.testnet ?? true;
                   return (
-                    <tr key={p.id} className="border-b border-gray-100/50 hover:bg-gray-50/50">
-                      <td className="px-4 py-3 font-medium text-gray-800">{p.symbol}</td>
-                      <td className="px-4 py-3 text-xs">
-                        <span
-                          className={`px-2 py-0.5 rounded-full border border-gray-200 font-semibold ${
-                            market === "FUTURES" ? "bg-blue-50 text-blue-600" : "bg-gray-100 text-gray-600"
-                          }`}
-                        >
-                          {market}
-                        </span>
-                        {market === "FUTURES" && p.marginType && (
-                          <div className="mt-1 text-[10px] font-semibold text-indigo-600">{p.marginType}</div>
-                        )}
-                      </td>
-                      <td className={`px-4 py-3 text-sm font-medium ${sideColor(p.side === "LONG" ? "BUY" : p.side === "SHORT" ? "SELL" : p.side)}`}>{p.side}</td>
-                      <td className="px-4 py-3 text-xs text-gray-600">{p.leverage ?? 1}x</td>
-                      <td className="px-4 py-3 text-sm text-gray-700" title={p.srNote ?? undefined}>{p.entryPrice.toFixed(4)}</td>
-                      <td className="px-4 py-3 text-sm text-gray-700">
-                        {p.markPrice != null ? p.markPrice.toFixed(4) : "—"}
-                      </td>
-                      <td className="px-4 py-3 text-sm text-gray-700">{p.quantity.toFixed(6)}</td>
-                      <td className="px-4 py-3 text-sm text-gray-700" title={p.protectionError ?? undefined}>
-                        {p.slPrice !== null ? (
-                          <span className="inline-flex items-center gap-1">
-                            {p.slPrice.toFixed(4)}
-                            {isOpen && (
-                              <span
-                                className={`text-[10px] font-bold ${p.slPlaced ? "text-green-600" : "text-amber-600"}`}
-                                title={p.slPlaced ? "SL active on Binance" : (p.protectionError ?? "SL not placed on Binance yet")}
-                              >
-                                {p.slPlaced ? "✓" : "⚠"}
-                              </span>
-                            )}
+                    <Fragment key={p.id}>
+                      <tr className={`border-b border-gray-100/50 hover:bg-gray-50/50 ${chartOpen ? "bg-blue-50/30" : ""}`}>
+                        <td className="px-4 py-3 font-medium text-gray-800">{p.symbol}</td>
+                        <td className="px-4 py-3 text-xs">
+                          <span
+                            className={`px-2 py-0.5 rounded-full border border-gray-200 font-semibold ${
+                              market === "FUTURES" ? "bg-blue-50 text-blue-600" : "bg-gray-100 text-gray-600"
+                            }`}
+                          >
+                            {market}
                           </span>
-                        ) : "—"}
-                      </td>
-                      <td className="px-4 py-3 text-sm text-gray-700" title={p.protectionError ?? undefined}>
-                        {p.tpPrice !== null ? (
-                          <span className="inline-flex items-center gap-1">
-                            {p.tpPrice.toFixed(4)}
-                            {isOpen && (
-                              <span
-                                className={`text-[10px] font-bold ${p.tpPlaced ? "text-green-600" : "text-amber-600"}`}
-                                title={p.tpPlaced ? "TP active on Binance" : (p.protectionError ?? "TP not placed on Binance yet")}
-                              >
-                                {p.tpPlaced ? "✓" : "⚠"}
-                              </span>
-                            )}
-                          </span>
-                        ) : "—"}
-                      </td>
-                      <td className={`px-4 py-3 text-sm font-medium ${p.status === "pending" ? "text-amber-600" : p.status === "canceled" ? "text-gray-400" : statusColor(p.status)}`}>
-                        {p.status}
-                      </td>
-                      <td className={`px-4 py-3 text-sm font-semibold ${pnlColor(displayPnl)}`}>
-                        <div>
-                          {displayPnl >= 0 ? "+" : ""}
-                          {displayPnl.toFixed(2)}
-                          {isOpen && p.pnlSource === "binance" && (
-                            <span className="ml-1 text-[10px] font-medium text-blue-600">live</span>
+                          {market === "FUTURES" && p.marginType && (
+                            <div className="mt-1 text-[10px] font-semibold text-indigo-600">{p.marginType}</div>
                           )}
-                        </div>
-                        {isOpen && typeof p.unrealizedPct === "number" && (
-                          <div className="text-[10px] font-normal opacity-80">
-                            {p.unrealizedPct >= 0 ? "+" : ""}
-                            {p.unrealizedPct.toFixed(2)}%
+                        </td>
+                        <td className={`px-4 py-3 text-sm font-medium ${sideColor(p.side === "LONG" ? "BUY" : p.side === "SHORT" ? "SELL" : p.side)}`}>{p.side}</td>
+                        <td className="px-4 py-3 text-xs text-gray-600">{p.leverage ?? 1}x</td>
+                        <td className="px-4 py-3 text-sm text-gray-700" title={p.srNote ?? undefined}>{p.entryPrice.toFixed(4)}</td>
+                        <td className="px-4 py-3 text-sm text-gray-700">
+                          {p.markPrice != null ? p.markPrice.toFixed(4) : "—"}
+                        </td>
+                        <td className="px-4 py-3 text-sm text-gray-700">{p.quantity.toFixed(6)}</td>
+                        <td className="px-4 py-3 text-sm text-gray-700" title={p.protectionError ?? undefined}>
+                          {p.slPrice !== null ? (
+                            <span className="inline-flex items-center gap-1">
+                              {p.slPrice.toFixed(4)}
+                              {isOpen && (
+                                <span
+                                  className={`text-[10px] font-bold ${p.slPlaced ? "text-green-600" : "text-amber-600"}`}
+                                  title={p.slPlaced ? "SL active on Binance" : (p.protectionError ?? "SL not placed on Binance yet")}
+                                >
+                                  {p.slPlaced ? "✓" : "⚠"}
+                                </span>
+                              )}
+                            </span>
+                          ) : "—"}
+                        </td>
+                        <td className="px-4 py-3 text-sm text-gray-700" title={p.protectionError ?? undefined}>
+                          {p.tpPrice !== null ? (
+                            <span className="inline-flex items-center gap-1">
+                              {p.tpPrice.toFixed(4)}
+                              {isOpen && (
+                                <span
+                                  className={`text-[10px] font-bold ${p.tpPlaced ? "text-green-600" : "text-amber-600"}`}
+                                  title={p.tpPlaced ? "TP active on Binance" : (p.protectionError ?? "TP not placed on Binance yet")}
+                                >
+                                  {p.tpPlaced ? "✓" : "⚠"}
+                                </span>
+                              )}
+                            </span>
+                          ) : "—"}
+                        </td>
+                        <td className={`px-4 py-3 text-sm font-medium ${p.status === "pending" ? "text-amber-600" : p.status === "canceled" ? "text-gray-400" : statusColor(p.status)}`}>
+                          {p.status}
+                        </td>
+                        <td className={`px-4 py-3 text-sm font-semibold ${pnlColor(displayPnl)}`}>
+                          <div>
+                            {displayPnl >= 0 ? "+" : ""}
+                            {displayPnl.toFixed(2)}
+                            {isOpen && p.pnlSource === "binance" && (
+                              <span className="ml-1 text-[10px] font-medium text-blue-600">live</span>
+                            )}
                           </div>
-                        )}
-                      </td>
-                    </tr>
+                          {isOpen && typeof p.unrealizedPct === "number" && (
+                            <div className="text-[10px] font-normal opacity-80">
+                              {p.unrealizedPct >= 0 ? "+" : ""}
+                              {p.unrealizedPct.toFixed(2)}%
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => toggleChart(p.id)}
+                            aria-expanded={chartOpen}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition ${
+                              chartOpen
+                                ? "bg-blue-600 text-white border-blue-600 shadow-sm"
+                                : "bg-white text-gray-700 border-gray-200 hover:border-blue-300 hover:text-blue-600"
+                            }`}
+                          >
+                            <CandlestickChart className="w-3.5 h-3.5" />
+                            <span>Chart</span>
+                            {chartOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                          </button>
+                        </td>
+                      </tr>
+                      {chartOpen && (
+                        <tr className="border-b border-gray-100/70">
+                          <td colSpan={12} className="p-0">
+                            <PositionChart position={p} testnet={chartTestnet} />
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
                   );
                 })
               )}
@@ -2110,6 +2142,28 @@ function AgentsTab({
   const [coinFilter, setCoinFilter] = useState<string>("ALL");
   const [fromDateTime, setFromDateTime] = useState<string>("");
   const [toDateTime, setToDateTime] = useState<string>("");
+  const [showFlowDiagram, setShowFlowDiagram] = useState<boolean>(false);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("agents_flow_expanded");
+      if (saved === "1") setShowFlowDiagram(true);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const toggleFlowDiagram = () => {
+    setShowFlowDiagram((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("agents_flow_expanded", next ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const availableCoins = Array.from(new Set(runs.map((r) => r.symbol))).sort();
   const fromMs = fromDateTime ? new Date(fromDateTime).getTime() : null;
@@ -2161,7 +2215,7 @@ function AgentsTab({
     {
       key: "ta",
       title: "TA Agent",
-      role: "RSI(14), MACD, Bollinger(20,2), EMA20/50 on Binance klines",
+      role: "RSI(14), MACD, Bollinger(20,2), EMA20/50, S/R zones & ATR(14)",
       badge: "LLM",
     },
     {
@@ -2267,79 +2321,140 @@ function AgentsTab({
         />
       </div>
 
-      {/* Pipeline Flow Diagram */}
+      {/* Pipeline Flow Diagram (Toggle / Foldable) */}
       <div className="bg-white/60 backdrop-blur-xl rounded-3xl border border-white/60 shadow-sm p-6">
-        <div className="flex items-center justify-between flex-wrap gap-2 mb-5">
-          <div>
-            <h2 className="text-lg font-bold text-gray-800">Agent Pipeline Flow Diagram</h2>
-            <p className="text-xs text-gray-500 mt-0.5">
-              How Auto Pick and Manual runs execute end-to-end with live token &amp; cost stats per node
-            </p>
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={toggleFlowDiagram}
+            aria-expanded={showFlowDiagram}
+            className="text-left group flex items-center gap-2.5"
+          >
+            <div className="p-1.5 rounded-xl border border-gray-200 bg-white/80 text-gray-600 group-hover:text-blue-600 group-hover:border-blue-300 transition">
+              {showFlowDiagram ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            </div>
+            <div>
+              <h2 className="text-lg font-bold text-gray-800 group-hover:text-blue-600 transition">
+                Agent Pipeline Flow Diagram
+              </h2>
+              <p className="text-xs text-gray-500 mt-0.5">
+                How Auto Pick and Manual runs execute end-to-end with live token &amp; cost stats per node
+              </p>
+            </div>
+          </button>
+          <div className="flex items-center gap-2">
+            <GlossyButton
+              variant="ghost"
+              onClick={toggleFlowDiagram}
+              className="px-3 py-1.5 text-xs"
+            >
+              {showFlowDiagram ? (
+                <>
+                  <ChevronUp className="w-3.5 h-3.5 mr-1.5" /> Hide Diagram
+                </>
+              ) : (
+                <>
+                  <ChevronDown className="w-3.5 h-3.5 mr-1.5" /> Show Diagram
+                </>
+              )}
+            </GlossyButton>
+            <GlossyButton variant="ghost" onClick={onRefresh} className="px-3 py-1.5 text-xs">
+              <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${isRefreshing ? "animate-spin" : ""}`} />
+              Refresh
+            </GlossyButton>
           </div>
-          <GlossyButton variant="ghost" onClick={onRefresh} className="px-3 py-1.5 text-xs">
-            <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${isRefreshing ? "animate-spin" : ""}`} />
-            Refresh
-          </GlossyButton>
         </div>
 
-        <div className="overflow-x-auto pb-2">
-          <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-3 min-w-[780px]">
-            {/* Triggers */}
-            <div className="flex flex-col gap-2.5 w-44 shrink-0">
-              <div className="rounded-xl border border-gray-200 bg-blue-50 px-3 py-2 text-xs">
-                <div className="font-semibold text-blue-600">Auto Trigger</div>
-                <div className="text-[11px] text-gray-500">Auto Pick / Schedule</div>
-              </div>
-              <div className="rounded-xl border border-gray-200 bg-white/60 px-3 py-2 text-xs">
-                <div className="font-semibold text-gray-800">Manual Trigger</div>
-                <div className="text-[11px] text-gray-500">Chosen USDT coin</div>
-              </div>
-            </div>
+        {/* Compact glanceable summary strip when collapsed */}
+        {!showFlowDiagram && (
+          <div className="mt-4 pt-3 border-t border-gray-100/60 flex flex-wrap items-center gap-2">
+            {flowNodes.map((node, idx) => {
+              const stat = byAgent[node.key] || {};
+              return (
+                <Fragment key={node.key}>
+                  <button
+                    type="button"
+                    onClick={toggleFlowDiagram}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-gray-200 bg-white/70 hover:border-blue-300 text-[11px] transition"
+                    title={node.role}
+                  >
+                    <span className="font-semibold text-gray-800">{node.title}</span>
+                    <span className="text-gray-400 font-mono">{stat.total ?? 0}</span>
+                    {node.key !== "execution" && (stat.totalCostUsd ?? 0) > 0 && (
+                      <span className="text-emerald-600 font-mono">{fmtCost(stat.totalCostUsd)}</span>
+                    )}
+                  </button>
+                  {idx < flowNodes.length - 1 && (
+                    <ArrowRight className="w-3 h-3 text-gray-400 shrink-0" />
+                  )}
+                </Fragment>
+              );
+            })}
+          </div>
+        )}
 
-            <ArrowRight className="w-4 h-4 text-gray-400 shrink-0 self-center hidden lg:block" />
-
-            {/* Coin Analyser (Auto only) */}
-            <div className="flex-1 min-w-[165px]">
-              <div className="rounded-2xl border-2 border-dashed border-gray-200 p-1.5 bg-gray-50/50">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-blue-600 px-1.5 pb-1">
-                  Auto only (skipped on manual)
+        {showFlowDiagram && (
+          <>
+            <div className="overflow-x-auto pb-2 mt-5">
+              <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-3 min-w-[780px]">
+                {/* Triggers */}
+                <div className="flex flex-col gap-2.5 w-44 shrink-0">
+                  <div className="rounded-xl border border-gray-200 bg-blue-50 px-3 py-2 text-xs">
+                    <div className="font-semibold text-blue-600">Auto Trigger</div>
+                    <div className="text-[11px] text-gray-500">Auto Pick / Schedule</div>
+                  </div>
+                  <div className="rounded-xl border border-gray-200 bg-white/60 px-3 py-2 text-xs">
+                    <div className="font-semibold text-gray-800">Manual Trigger</div>
+                    <div className="text-[11px] text-gray-500">Chosen USDT coin</div>
+                  </div>
                 </div>
-                {renderNodeCard(flowNodes[0])}
+
+                <ArrowRight className="w-4 h-4 text-gray-400 shrink-0 self-center hidden lg:block" />
+
+                {/* Coin Analyser (Auto only) */}
+                <div className="flex-1 min-w-[165px]">
+                  <div className="rounded-2xl border-2 border-dashed border-gray-200 p-1.5 bg-gray-50/50">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-blue-600 px-1.5 pb-1">
+                      Auto only (skipped on manual)
+                    </div>
+                    {renderNodeCard(flowNodes[0])}
+                  </div>
+                </div>
+
+                <ArrowRight className="w-4 h-4 text-gray-400 shrink-0 self-center hidden lg:block" />
+
+                {/* Parallel TA + Sentiment */}
+                <div className="flex-1 flex flex-col gap-2.5 min-w-[190px]">
+                  {renderNodeCard(flowNodes[1])}
+                  {renderNodeCard(flowNodes[2])}
+                </div>
+
+                <ArrowRight className="w-4 h-4 text-gray-400 shrink-0 self-center hidden lg:block" />
+
+                {/* Super */}
+                <div className="flex-1 min-w-[175px]">
+                  {renderNodeCard(flowNodes[3])}
+                </div>
+
+                <ArrowRight className="w-4 h-4 text-gray-400 shrink-0 self-center hidden lg:block" />
+
+                {/* Execution */}
+                <div className="flex-1 min-w-[175px]">
+                  {renderNodeCard(flowNodes[4])}
+                </div>
               </div>
             </div>
 
-            <ArrowRight className="w-4 h-4 text-gray-400 shrink-0 self-center hidden lg:block" />
-
-            {/* Parallel TA + Sentiment */}
-            <div className="flex-1 flex flex-col gap-2.5 min-w-[190px]">
-              {renderNodeCard(flowNodes[1])}
-              {renderNodeCard(flowNodes[2])}
+            <div className="mt-4 pt-3 border-t border-gray-100/50 flex items-center justify-between flex-wrap gap-2 text-[11px] text-gray-500">
+              <span>
+                <strong className="text-gray-700">Interval Reporter:</strong> runs on schedule to snapshot balance, open positions, and interval PnL (non-LLM, zero token cost).
+              </span>
+              <span>
+                Cost estimates use official per-1M-token rates (unknown custom models display —).
+              </span>
             </div>
-
-            <ArrowRight className="w-4 h-4 text-gray-400 shrink-0 self-center hidden lg:block" />
-
-            {/* Super */}
-            <div className="flex-1 min-w-[175px]">
-              {renderNodeCard(flowNodes[3])}
-            </div>
-
-            <ArrowRight className="w-4 h-4 text-gray-400 shrink-0 self-center hidden lg:block" />
-
-            {/* Execution */}
-            <div className="flex-1 min-w-[175px]">
-              {renderNodeCard(flowNodes[4])}
-            </div>
-          </div>
-        </div>
-
-        <div className="mt-4 pt-3 border-t border-gray-100/50 flex items-center justify-between flex-wrap gap-2 text-[11px] text-gray-500">
-          <span>
-            <strong className="text-gray-700">Interval Reporter:</strong> runs on schedule to snapshot balance, open positions, and interval PnL (non-LLM, zero token cost).
-          </span>
-          <span>
-            Cost estimates use official per-1M-token rates (unknown custom models display —).
-          </span>
-        </div>
+          </>
+        )}
       </div>
 
       {/* Separate Filter Section for Inspector */}
