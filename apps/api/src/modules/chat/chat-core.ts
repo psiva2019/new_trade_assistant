@@ -141,7 +141,7 @@ export function buildNovaSystemPrompt(voiceReply = false): string {
   ].join("\n");
 }
 
-export function formatSnapshotForPrompt(snapshot: ChatSnapshot, maxChars = 14000): string {
+export function formatSnapshotForPrompt(snapshot: ChatSnapshot, maxChars = 18000): string {
   const json = JSON.stringify(snapshot, null, 0);
   if (json.length <= maxChars) return json;
   // Trim secondary arrays gracefully if a user has huge reasoning strings
@@ -165,7 +165,8 @@ export function formatSnapshotForPrompt(snapshot: ChatSnapshot, maxChars = 14000
 export function buildLocalFallbackReply(
   question: string,
   snapshot: ChatSnapshot,
-  voiceReply = false
+  voiceReply = false,
+  reason?: string
 ): string {
   const lines: string[] = [];
   const q = question.toLowerCase();
@@ -228,10 +229,14 @@ export function buildLocalFallbackReply(
     return `${ASSISTANT_NAME} checked your live data (${snapshot.scopes.join(", ")}), and no active blockers or alerts were found.`;
   }
 
+  const safeReason = reason ? reason.replace(/\s+/g, " ").trim().slice(0, 140) : "";
   const body = voiceReply ? lines.join(" ") : lines.join("\n");
-  return voiceReply
-    ? `${body} Note: using live database summary because the AI model is unavailable.`
-    : `${body}\n\n_(Live DB summary — AI model was unavailable or not configured.)_`;
+  if (voiceReply) {
+    return `${body} Note: using live database summary because the AI reply failed.`;
+  }
+  return safeReason
+    ? `${body}\n\nNote: Live DB summary shown because AI call failed: ${safeReason}`
+    : `${body}\n\nNote: Live DB summary shown because the AI model was unavailable or not configured.`;
 }
 
 /**

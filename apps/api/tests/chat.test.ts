@@ -77,9 +77,11 @@ test("buildLocalFallbackReply summarizes diagnosis and positions accurately", ()
     },
   };
 
-  const textReply = buildLocalFallbackReply("Why no entries?", snap, false);
+  const textReply = buildLocalFallbackReply("Why no entries?", snap, false, "Google AI API error (400): bad request");
   assert.match(textReply, /Trading is PAUSED/);
   assert.match(textReply, /\$12\.50/);
+  assert.match(textReply, /Google AI API error \(400\)/);
+  assert.ok(!textReply.includes("_("));
 
   const voiceReply = buildLocalFallbackReply("Show my open positions", snap, true);
   assert.match(voiceReply, /1 open and 0 pending/);

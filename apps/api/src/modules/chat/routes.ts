@@ -187,12 +187,14 @@ async function buildChatSnapshot(
     tasks.push(
       (async () => {
         snapshot.decisions = (await query(
-          `SELECT symbol, agent, side, confidence, executed, model, total_tokens, cost_usd, latency_ms,
-                  LEFT(reasoning, 300) AS reasoning, created_at
+          `SELECT run_id, symbol, agent, side, confidence, executed, model, total_tokens, cost_usd, latency_ms,
+                  LEFT(reasoning, 400) AS reasoning,
+                  LEFT(prompt, 500) AS prompt_excerpt,
+                  created_at
            FROM decision_traces
            WHERE user_id = $1
            ORDER BY created_at DESC
-           LIMIT 25`,
+           LIMIT 20`,
           [userId]
         )) as any[];
       })()
@@ -454,13 +456,13 @@ export function chatRoutes(app: FastifyInstance, prefix = "") {
 
       const aiConfig = loadAiConfigFromSettings(settingsRow);
       const aiRes = await aiChat(aiConfig, systemPrompt, turns, {
-        timeoutMs: 25000,
-        maxOutputTokens: voiceReply ? 320 : 900,
+        timeoutMs: 35000,
+        maxOutputTokens: voiceReply ? 2048 : 4096,
       });
 
       const usedFallback = Boolean(aiRes.fallback || !aiRes.text);
       const answerText = usedFallback
-        ? buildLocalFallbackReply(message, snapshot, voiceReply)
+        ? buildLocalFallbackReply(message, snapshot, voiceReply, aiRes.error)
         : aiRes.text;
 
       const assistantInsert = (await query(
@@ -492,6 +494,7 @@ export function chatRoutes(app: FastifyInstance, prefix = "") {
         message: assistantInsert[0],
         sources: scopes,
         fallback: usedFallback,
+        ...(usedFallback && aiRes.error ? { aiError: aiRes.error } : {}),
       });
     }
   );

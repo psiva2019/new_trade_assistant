@@ -553,6 +553,32 @@ export interface ChatResult extends AiTelemetry {
 }
 
 /**
+ * Normalize multi-turn chat history so providers with strict role alternation
+ * (notably Gemini generateContent) always receive user-first, alternating turns.
+ */
+export function normalizeChatTurns(turns: ChatTurn[]): ChatTurn[] {
+  const cleaned = turns
+    .map((t) => ({ role: t.role, content: (t.content ?? "").trim() }))
+    .filter((t) => t.content.length > 0);
+
+  const merged: ChatTurn[] = [];
+  for (const turn of cleaned) {
+    if (merged.length === 0) {
+      if (turn.role !== "user") continue; // Gemini requires starting with user
+      merged.push(turn);
+      continue;
+    }
+    const prev = merged[merged.length - 1];
+    if (prev.role === turn.role) {
+      prev.content = `${prev.content}\n\n${turn.content}`;
+    } else {
+      merged.push(turn);
+    }
+  }
+  return merged;
+}
+
+/**
  * Multi-turn conversational AI call for Ask Nova.
  * Reuses the same Google AI / OpenAI routing, retry/backoff, and fallback model logic as aiVote.
  */
@@ -566,11 +592,18 @@ export async function aiChat(
     return { text: "", fallback: true, error: "No AI API key configured" };
   }
 
-  const timeoutMs = opts.timeoutMs ?? 25000;
+  const normalizedTurns = normalizeChatTurns(turns);
+  if (normalizedTurns.length === 0) {
+    return { text: "", fallback: true, error: "Empty prompt" };
+  }
+
+  const timeoutMs = opts.timeoutMs ?? 35000;
   const maxRetries = opts.retry?.maxRetries ?? 2;
   const baseDelayMs = opts.retry?.baseDelayMs ?? 1500;
   const fallbackModel = opts.retry?.fallbackModel;
-  const maxOutputTokens = opts.maxOutputTokens ?? 900;
+  // Thinking models (e.g. Gemini) count thought tokens inside maxOutputTokens;
+  // keep headroom generous so thought tokens never starve the visible answer.
+  const maxOutputTokens = opts.maxOutputTokens ?? 4096;
 
   const primaryModel = ai.model?.trim() || (isGoogleAi(ai.baseUrl) ? "gemini-helium" : "gpt-4o-mini");
   const modelsToTry: string[] = [primaryModel];
@@ -593,7 +626,7 @@ export async function aiChat(
         const timer = setTimeout(() => controller.abort(), timeoutMs);
         const startedAt = Date.now();
         try {
-          const contents = turns.map((t) => ({
+          const contents = normalizedTurns.map((t) => ({
             role: t.role === "assistant" ? "model" : "user",
             parts: [{ text: t.content }],
           }));
@@ -605,32 +638,38 @@ export async function aiChat(
               contents,
               generationConfig: {
                 temperature: Math.min(ai.temperature ?? 0.5, 0.7),
-                maxOutputTokens,
+                maxOutputTokens: Math.max(maxOutputTokens, 2048),
               },
             }),
             signal: controller.signal,
           });
           if (!res.ok) {
             const errText = await res.text().catch(() => "");
-            const err = new Error(`Google AI API error (${res.status}): ${errText.slice(0, 160)}`);
+            const err = new Error(`Google AI API error (${res.status}): ${errText.slice(0, 220)}`);
             (err as any).status = res.status;
             throw err;
           }
           const json = (await res.json()) as any;
           const latencyMs = Date.now() - startedAt;
           const usage = extractGoogleUsage(json, model);
-          const parts: any[] = json?.candidates?.[0]?.content?.parts ?? [];
+          const candidate = json?.candidates?.[0];
+          const parts: any[] = candidate?.content?.parts ?? [];
           const text = parts
             .filter((p) => !p?.thought && typeof p?.text === "string")
             .map((p) => p.text)
             .join("")
             .trim();
           if (!text) {
-            throw new Error("Empty response from Google AI");
+            const finish = candidate?.finishReason ?? json?.promptFeedback?.blockReason ?? "EMPTY";
+            throw new Error(`Empty response from Google AI (${finish}, thoughtTokens=${usage.thoughtTokens ?? 0})`);
           }
           return { text, model, ...usage, latencyMs };
         } catch (err: any) {
           lastError = err;
+          console.warn(
+            `[aiChat] ${model} attempt ${attempt + 1}/${maxRetries + 1} failed:`,
+            String(err?.message ?? err).slice(0, 220)
+          );
           if (!isProviderOverloaded(err) || isLastAttempt) break;
           await sleep(baseDelayMs * Math.pow(2, attempt));
         } finally {
@@ -652,18 +691,23 @@ export async function aiChat(
             max_tokens: maxOutputTokens,
             messages: [
               { role: "system", content: systemPrompt },
-              ...turns.map((t) => ({ role: t.role, content: t.content })),
+              ...normalizedTurns.map((t) => ({ role: t.role, content: t.content })),
             ],
           });
           const latencyMs = Date.now() - startedAt;
           const usage = extractOpenAiUsage(completion, model);
           const text = (completion.choices[0]?.message?.content ?? "").trim();
           if (!text) {
-            throw new Error("Empty response from AI provider");
+            const finish = completion.choices[0]?.finish_reason ?? "EMPTY";
+            throw new Error(`Empty response from AI provider (${finish})`);
           }
           return { text, model, ...usage, latencyMs };
         } catch (err: any) {
           lastError = err;
+          console.warn(
+            `[aiChat] ${model} attempt ${attempt + 1}/${maxRetries + 1} failed:`,
+            String(err?.message ?? err).slice(0, 220)
+          );
           if (!isProviderOverloaded(err) || isLastAttempt) break;
           await sleep(baseDelayMs * Math.pow(2, attempt));
         }
