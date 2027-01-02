@@ -368,6 +368,20 @@ async function buildChatSnapshot(
 
   await Promise.all(tasks);
 
+  if (scopeSet.has("prices")) {
+    const activeSymbols = (snapshot.positions?.active ?? [])
+      .map((p) => String(p.symbol ?? "").toUpperCase())
+      .filter(Boolean);
+    const symbolsToFetch = Array.from(
+      new Set([...requestedSymbols, ...activeSymbols, "BTCUSDT", "ETHUSDT", "SOLUSDT"])
+    ).slice(0, 10);
+    const quotes = await fetchLiveBinanceQuotes(symbolsToFetch, settingsRow?.testnet !== false);
+    snapshot.prices = {
+      fetchedAt: new Date().toISOString(),
+      quotes,
+    };
+  }
+
   if (scopeSet.has("diagnosis")) {
     const hours = 12;
     const recentTracesRows = (await query(
