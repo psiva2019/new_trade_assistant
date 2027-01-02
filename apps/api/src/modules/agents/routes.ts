@@ -6,6 +6,7 @@ import { enqueueAnalysis, enqueueAutoAnalysis } from "../../bull/queues";
 import { loadAgentContext } from "../../agents/context";
 import { monitorPositionsForUser } from "../../agents/monitor";
 import { roundDownToStep } from "../../agents/sr";
+import { placeFuturesProtection, placeSpotProtection } from "../../agents/protection";
 import { checkAndEnforceDrawdownKill } from "../../agents/drawdown";
 import { sendExpoPush } from "../../lib/push";
 import { clearUserPnlCache } from "../binance/routes";
@@ -767,6 +768,243 @@ export function agentRoutes(app: FastifyInstance, prefix = "") {
       }
       clearUserPnlCache(userId);
       return reply.send({ ok: true });
+    }
+  );
+
+  // Add or edit manual TP / SL on a pending LIMIT entry (saved for fill) or open position (replaced live on Binance)
+  const ManualSlTpSchema = z.object({
+    slPrice: z.union([z.number().positive(), z.null()]).optional(),
+    tpPrice: z.union([z.number().positive(), z.null()]).optional(),
+  });
+
+  app.post(
+    `${prefix}/positions/:id/sl-tp`,
+    { preHandler: [authenticate] },
+    async (request, reply) => {
+      const userId = (request.user as { sub: string }).sub;
+      const { id } = request.params as { id: string };
+      const parsed = ManualSlTpSchema.safeParse(request.body ?? {});
+      if (!parsed.success) {
+        return reply.status(400).send({
+          ok: false,
+          error: "Invalid TP/SL values. Provide positive numbers or null.",
+        });
+      }
+
+      const rows = (await query(
+        `SELECT id, market, symbol, side, status, entry_price, quantity, sl_price, tp_price, sr_note
+         FROM positions
+         WHERE id = $1 AND user_id = $2
+         LIMIT 1`,
+        [id, userId]
+      )) as any[];
+      if (rows.length === 0) {
+        return reply.status(404).send({ ok: false, error: "Position not found" });
+      }
+
+      const pos = rows[0];
+      const status = String(pos.status ?? "");
+      if (status !== "pending" && status !== "open") {
+        return reply.status(400).send({
+          ok: false,
+          error: `Cannot edit TP/SL on a ${status} position.`,
+        });
+      }
+
+      const market = String(pos.market ?? "SPOT").toUpperCase() === "FUTURES" ? "FUTURES" : "SPOT";
+      const symbol = String(pos.symbol ?? "").toUpperCase();
+      const posSide: "LONG" | "SHORT" = String(pos.side ?? "LONG").toUpperCase() === "SHORT" ? "SHORT" : "LONG";
+      const entryPrice = Number(pos.entry_price ?? 0);
+      const quantity = Number(pos.quantity ?? 0);
+
+      const nextSl =
+        parsed.data.slPrice !== undefined
+          ? parsed.data.slPrice
+          : pos.sl_price !== null
+            ? Number(pos.sl_price)
+            : null;
+      const nextTp =
+        parsed.data.tpPrice !== undefined
+          ? parsed.data.tpPrice
+          : pos.tp_price !== null
+            ? Number(pos.tp_price)
+            : null;
+
+      // Directional sanity checks relative to entry price
+      if (entryPrice > 0) {
+        if (nextSl !== null) {
+          if (posSide === "LONG" && nextSl >= entryPrice) {
+            return reply.status(400).send({
+              ok: false,
+              error: `For LONG, Stop Loss (${nextSl}) must be below entry (${entryPrice}).`,
+            });
+          }
+          if (posSide === "SHORT" && nextSl <= entryPrice) {
+            return reply.status(400).send({
+              ok: false,
+              error: `For SHORT, Stop Loss (${nextSl}) must be above entry (${entryPrice}).`,
+            });
+          }
+        }
+        if (nextTp !== null) {
+          if (posSide === "LONG" && nextTp <= entryPrice) {
+            return reply.status(400).send({
+              ok: false,
+              error: `For LONG, Take Profit (${nextTp}) must be above entry (${entryPrice}).`,
+            });
+          }
+          if (posSide === "SHORT" && nextTp >= entryPrice) {
+            return reply.status(400).send({
+              ok: false,
+              error: `For SHORT, Take Profit (${nextTp}) must be below entry (${entryPrice}).`,
+            });
+          }
+        }
+      }
+
+      // Case 1: PENDING LIMIT entry — do NOT cancel the resting entry!
+      // Save planned SL/TP in DB so monitor.ts attaches them immediately on fill.
+      if (status === "pending") {
+        await query(
+          `UPDATE positions
+           SET sl_price = $3,
+               tp_price = $4,
+               sl_placed = false,
+               tp_placed = false,
+               protection_error = NULL
+           WHERE id = $1 AND user_id = $2`,
+          [id, userId, nextSl, nextTp]
+        );
+        return reply.send({
+          ok: true,
+          mode: "planned",
+          id,
+          symbol,
+          market,
+          slPrice: nextSl,
+          tpPrice: nextTp,
+          slPlaced: false,
+          tpPlaced: false,
+          errors: [],
+          note: "Saved planned SL/TP. Binance rejects reduce-only SL/TP before a LIMIT fills — they will be placed automatically once this order fills.",
+        });
+      }
+
+      // Case 2: OPEN position — replace protection orders live on Binance
+      const ctx = await loadAgentContext(userId);
+      let stepSize = "0.00001";
+      let tickSize = "0.01";
+      let minQty = 0;
+      let minNotional = 0;
+
+      if (market === "SPOT") {
+        const infoRes = (await ctx.binance.exchangeInfo(symbol).catch(() => null)) as any;
+        const filters: any[] = infoRes?.symbols?.[0]?.filters || [];
+        const lot = filters.find((f) => f.filterType === "LOT_SIZE");
+        const priceF = filters.find((f) => f.filterType === "PRICE_FILTER");
+        const notionalF = filters.find((f) => f.filterType === "NOTIONAL" || f.filterType === "MIN_NOTIONAL");
+        if (lot?.stepSize) stepSize = String(lot.stepSize);
+        if (lot?.minQty) minQty = Number(lot.minQty);
+        if (priceF?.tickSize) tickSize = String(priceF.tickSize);
+        if (notionalF?.minNotional) minNotional = Number(notionalF.minNotional);
+
+        // Cancel existing open Spot protection orders before replacing with new manual levels
+        await ctx.binance.cancelAllSpotOpenOrders(symbol).catch(() => {});
+      } else {
+        const infoRes = (await ctx.binance.futuresExchangeInfo(symbol).catch(() => null)) as any;
+        const symInfo = (infoRes?.symbols || []).find((s: any) => s.symbol === symbol);
+        const filters: any[] = symInfo?.filters || [];
+        const lot = filters.find((f) => f.filterType === "LOT_SIZE");
+        const priceF = filters.find((f) => f.filterType === "PRICE_FILTER");
+        if (lot?.stepSize) stepSize = String(lot.stepSize);
+        if (priceF?.tickSize) tickSize = String(priceF.tickSize);
+
+        // Cancel existing Futures open/conditional algo protection orders before replacing
+        await ctx.binance.futuresCancelAllOpenOrders(symbol).catch(() => {});
+      }
+
+      if (nextSl === null && nextTp === null) {
+        await query(
+          `UPDATE positions
+           SET sl_price = NULL,
+               tp_price = NULL,
+               sl_placed = false,
+               tp_placed = false,
+               sl_order_id = NULL,
+               tp_order_id = NULL,
+               protection_error = NULL
+           WHERE id = $1 AND user_id = $2`,
+          [id, userId]
+        );
+        return reply.send({
+          ok: true,
+          mode: "live",
+          id,
+          symbol,
+          market,
+          slPrice: null,
+          tpPrice: null,
+          slPlaced: false,
+          tpPlaced: false,
+          errors: [],
+          note: "Cleared existing SL/TP orders on Binance.",
+        });
+      }
+
+      const prot =
+        market === "SPOT"
+          ? await placeSpotProtection({
+              binance: ctx.binance,
+              symbol,
+              targetQty: quantity,
+              slPrice: nextSl,
+              tpPrice: nextTp,
+              stepSize,
+              tickSize,
+              minQty,
+              minNotional,
+            })
+          : await placeFuturesProtection({
+              binance: ctx.binance,
+              symbol,
+              posSide,
+              filledQty: quantity,
+              slPrice: nextSl,
+              tpPrice: nextTp,
+              stepSize,
+              tickSize,
+            });
+
+      const errText = prot.errors.length > 0 ? prot.errors.join("; ").slice(0, 400) : null;
+      await query(
+        `UPDATE positions
+         SET sl_price = $3,
+             tp_price = $4,
+             sl_placed = $5,
+             tp_placed = $6,
+             sl_order_id = $7,
+             tp_order_id = $8,
+             protection_error = $9
+         WHERE id = $1 AND user_id = $2`,
+        [id, userId, nextSl, nextTp, prot.slPlaced, prot.tpPlaced, prot.slOrderId, prot.tpOrderId, errText]
+      );
+
+      clearUserPnlCache(userId);
+      return reply.send({
+        ok: true,
+        mode: "live",
+        id,
+        symbol,
+        market,
+        slPrice: nextSl,
+        tpPrice: nextTp,
+        slPlaced: prot.slPlaced,
+        tpPlaced: prot.tpPlaced,
+        errors: prot.errors,
+        note: prot.errors.length > 0
+          ? `Saved, with warning: ${prot.errors.join("; ")}`
+          : `Updated SL/TP live on Binance (${market}).`,
+      });
     }
   );
 

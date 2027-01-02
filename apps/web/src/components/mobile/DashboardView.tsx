@@ -109,8 +109,54 @@ export function DashboardView({
   const [manualCloseTarget, setManualCloseTarget] = useState<Position | null>(null);
   const [manualCloseNote, setManualCloseNote] = useState("");
   const [manualCloseBusy, setManualCloseBusy] = useState(false);
+  const [slTpTarget, setSlTpTarget] = useState<Position | null>(null);
+  const [slInput, setSlInput] = useState("");
+  const [tpInput, setTpInput] = useState("");
+  const [slTpBusy, setSlTpBusy] = useState(false);
+  const [slTpErr, setSlTpErr] = useState<string | null>(null);
   const [removingRunKey, setRemovingRunKey] = useState<string | null>(null);
   const [nowTs, setNowTs] = useState(() => Date.now());
+
+  const openSlTpModal = (pos: Position) => {
+    setSlTpTarget(pos);
+    setSlInput(pos.slPrice !== null && pos.slPrice !== undefined ? String(pos.slPrice) : "");
+    setTpInput(pos.tpPrice !== null && pos.tpPrice !== undefined ? String(pos.tpPrice) : "");
+    setSlTpErr(null);
+  };
+
+  const submitSlTp = async () => {
+    if (!slTpTarget) return;
+    const rawSl = slInput.trim();
+    const rawTp = tpInput.trim();
+    const slPrice = rawSl === "" ? null : Number(rawSl);
+    const tpPrice = rawTp === "" ? null : Number(rawTp);
+    if (slPrice !== null && (!Number.isFinite(slPrice) || slPrice <= 0)) {
+      setSlTpErr("Enter a valid positive Stop Loss price (or leave blank to clear).");
+      return;
+    }
+    if (tpPrice !== null && (!Number.isFinite(tpPrice) || tpPrice <= 0)) {
+      setSlTpErr("Enter a valid positive Take Profit price (or leave blank to clear).");
+      return;
+    }
+    setSlTpBusy(true);
+    setSlTpErr(null);
+    try {
+      const res = (await apiPost(`/api/positions/${slTpTarget.id}/sl-tp`, {
+        slPrice,
+        tpPrice,
+      })) as any;
+      setSyncMsg({
+        text: res?.note ?? `Updated TP/SL for ${slTpTarget.symbol}`,
+        isError: Array.isArray(res?.errors) && res.errors.length > 0,
+      });
+      setSlTpTarget(null);
+      await onRefresh({ silent: true, forceBalances: true });
+    } catch (err: any) {
+      setSlTpErr(err?.message ?? "Failed to update TP/SL");
+    } finally {
+      setSlTpBusy(false);
+    }
+  };
 
   const toggleChart = (id: string) =>
     setExpandedCharts((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -1371,11 +1417,13 @@ export function DashboardView({
                       >
                         <div className="flex items-center justify-between text-[9px] font-bold uppercase" style={{ color: palette.danger }}>
                           <span>SL</span>
-                          {isOpen && p.slPrice !== null && (
+                          {isPending && p.slPrice !== null ? (
+                            <span style={{ color: palette.textSubtle }}>on fill</span>
+                          ) : isOpen && p.slPrice !== null ? (
                             <span style={{ color: p.slPlaced ? palette.success : palette.warning }}>
                               {p.slPlaced ? "✓" : "⚠"}
                             </span>
-                          )}
+                          ) : null}
                         </div>
                         <div className="font-mono font-bold truncate" style={{ color: palette.text }}>
                           {fmtPrice(p.slPrice)}
@@ -1387,11 +1435,13 @@ export function DashboardView({
                       >
                         <div className="flex items-center justify-between text-[9px] font-bold uppercase" style={{ color: palette.success }}>
                           <span>TP</span>
-                          {isOpen && p.tpPrice !== null && (
+                          {isPending && p.tpPrice !== null ? (
+                            <span style={{ color: palette.textSubtle }}>on fill</span>
+                          ) : isOpen && p.tpPrice !== null ? (
                             <span style={{ color: p.tpPlaced ? palette.success : palette.warning }}>
                               {p.tpPlaced ? "✓" : "⚠"}
                             </span>
-                          )}
+                          ) : null}
                         </div>
                         <div className="font-mono font-bold truncate" style={{ color: palette.text }}>
                           {fmtPrice(p.tpPrice)}
@@ -1414,6 +1464,21 @@ export function DashboardView({
                         Auto-detects Binance close (30s)
                       </span>
                     </div>
+
+                    <button
+                      type="button"
+                      onClick={() => openSlTpModal(p)}
+                      className="w-full flex items-center justify-center gap-1.5 rounded-xl border py-2 text-[12px] font-bold transition active:scale-[0.99]"
+                      style={{
+                        backgroundColor: palette.surfaceAccent,
+                        borderColor: palette.primary,
+                        color: palette.primary,
+                      }}
+                    >
+                      <span>
+                        {p.slPrice === null && p.tpPrice === null ? "Add TP / SL" : "Edit TP / SL"}
+                      </span>
+                    </button>
 
                     <button
                       type="button"
@@ -1824,6 +1889,155 @@ export function DashboardView({
                 <span>
                   {manualCloseTarget.status === "pending" ? "Confirm Cancel" : "Confirm Close"}
                 </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {slTpTarget && (
+        <div
+          className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-sm p-3.5"
+          onClick={() => {
+            if (!slTpBusy) setSlTpTarget(null);
+          }}
+        >
+          <div
+            className="w-full max-w-[440px] rounded-[22px] border p-4 space-y-3 shadow-2xl"
+            style={{ backgroundColor: palette.surface, borderColor: palette.border }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-[15px] font-extrabold truncate" style={{ color: palette.text }}>
+                  {slTpTarget.slPrice === null && slTpTarget.tpPrice === null ? "Add" : "Edit"} TP / SL · {slTpTarget.symbol}
+                </h3>
+                <div className="text-[11px]" style={{ color: palette.textSubtle }}>
+                  {slTpTarget.market} {slTpTarget.side} · {slTpTarget.status === "pending" ? "Pending Limit" : "Open"} · Entry {fmtPrice(slTpTarget.entryPrice)}
+                  {slTpTarget.markPrice ? ` · Mark ${fmtPrice(slTpTarget.markPrice)}` : ""}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={slTpBusy}
+                onClick={() => setSlTpTarget(null)}
+                className="p-1 rounded-lg"
+                style={{ color: palette.textSubtle }}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div
+              className="rounded-xl px-3 py-2 text-[11px] leading-snug"
+              style={{
+                backgroundColor: slTpTarget.status === "pending" ? palette.surfaceAccent : palette.warningBg,
+                color: slTpTarget.status === "pending" ? palette.primary : palette.warning,
+              }}
+            >
+              {slTpTarget.status === "pending"
+                ? "This LIMIT order is still waiting to fill. Binance rejects reduce-only TP/SL before fill, so your levels are saved now and placed automatically once it fills."
+                : "Saving will cancel existing open protection orders on Binance for this symbol and immediately place your new SL/TP orders."}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="space-y-1">
+                <label className="block text-[10px] font-bold uppercase tracking-wider" style={{ color: palette.danger }}>
+                  Stop Loss (SL)
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  inputMode="decimal"
+                  value={slInput}
+                  onChange={(e) => setSlInput(e.target.value)}
+                  placeholder="Blank to clear"
+                  className="w-full rounded-[10px] border px-3 py-2.5 text-[13px] font-mono outline-none"
+                  style={{ backgroundColor: palette.inputBg, borderColor: palette.border, color: palette.text }}
+                />
+                <div className="flex gap-1">
+                  {[2, 3].map((pct) => {
+                    const entry = Number(slTpTarget.entryPrice);
+                    if (!Number.isFinite(entry) || entry <= 0) return null;
+                    const price = slTpTarget.side === "SHORT" ? entry * (1 + pct / 100) : entry * (1 - pct / 100);
+                    return (
+                      <button
+                        key={pct}
+                        type="button"
+                        onClick={() => setSlInput(price.toFixed(entry < 1 ? 5 : entry < 20 ? 4 : 2))}
+                        className="flex-1 rounded-md border py-1 text-[10px] font-bold"
+                        style={{ backgroundColor: palette.dangerBg, borderColor: palette.border, color: palette.danger }}
+                      >
+                        {slTpTarget.side === "SHORT" ? `+${pct}%` : `-${pct}%`}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-[10px] font-bold uppercase tracking-wider" style={{ color: palette.success }}>
+                  Take Profit (TP)
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  inputMode="decimal"
+                  value={tpInput}
+                  onChange={(e) => setTpInput(e.target.value)}
+                  placeholder="Blank to clear"
+                  className="w-full rounded-[10px] border px-3 py-2.5 text-[13px] font-mono outline-none"
+                  style={{ backgroundColor: palette.inputBg, borderColor: palette.border, color: palette.text }}
+                />
+                <div className="flex gap-1">
+                  {[4, 6].map((pct) => {
+                    const entry = Number(slTpTarget.entryPrice);
+                    if (!Number.isFinite(entry) || entry <= 0) return null;
+                    const price = slTpTarget.side === "SHORT" ? entry * (1 - pct / 100) : entry * (1 + pct / 100);
+                    return (
+                      <button
+                        key={pct}
+                        type="button"
+                        onClick={() => setTpInput(price.toFixed(entry < 1 ? 5 : entry < 20 ? 4 : 2))}
+                        className="flex-1 rounded-md border py-1 text-[10px] font-bold"
+                        style={{ backgroundColor: palette.successBg, borderColor: palette.border, color: palette.success }}
+                      >
+                        {slTpTarget.side === "SHORT" ? `-${pct}%` : `+${pct}%`}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {slTpErr && (
+              <div
+                className="rounded-xl border px-3 py-2 text-[11.5px] font-semibold"
+                style={{ backgroundColor: palette.dangerBg, borderColor: palette.danger, color: palette.danger }}
+              >
+                {slTpErr}
+              </div>
+            )}
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                disabled={slTpBusy}
+                onClick={() => setSlTpTarget(null)}
+                className="flex-1 rounded-xl border py-2.5 text-[13px] font-bold"
+                style={{ backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={slTpBusy}
+                onClick={() => void submitSlTp()}
+                className="flex-1 flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-[13px] font-extrabold text-white disabled:opacity-60"
+                style={{ backgroundColor: palette.primary }}
+              >
+                {slTpBusy && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{slTpTarget.status === "pending" ? "Save Planned TP/SL" : "Update on Binance"}</span>
               </button>
             </div>
           </div>
