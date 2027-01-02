@@ -161,4 +161,133 @@ export function marketRoutes(app: FastifyInstance, prefix = "") {
       });
     }
   );
+
+  // Live high-impact crypto news (Google News RSS, scored & cached 60s in memory)
+  let newsCache: { fetchedAt: number; items: any[] } | null = null;
+  const NEWS_CACHE_MS = 60_000;
+  const HIGH_IMPACT_TERMS: Array<{ term: string; weight: number; tag: string }> = [
+    { term: "fomc", weight: 4, tag: "MACRO" },
+    { term: "federal reserve", weight: 4, tag: "MACRO" },
+    { term: "fed ", weight: 3, tag: "MACRO" },
+    { term: "cpi", weight: 4, tag: "MACRO" },
+    { term: "inflation", weight: 3, tag: "MACRO" },
+    { term: "interest rate", weight: 4, tag: "MACRO" },
+    { term: "rate cut", weight: 4, tag: "MACRO" },
+    { term: "rate hike", weight: 4, tag: "MACRO" },
+    { term: "tariff", weight: 3, tag: "MACRO" },
+    { term: "etf", weight: 3, tag: "ETF" },
+    { term: "sec ", weight: 3, tag: "REG" },
+    { term: "regulation", weight: 2, tag: "REG" },
+    { term: "ban", weight: 3, tag: "REG" },
+    { term: "lawsuit", weight: 3, tag: "REG" },
+    { term: "approval", weight: 3, tag: "ETF" },
+    { term: "hack", weight: 4, tag: "ALERT" },
+    { term: "exploit", weight: 4, tag: "ALERT" },
+    { term: "liquidation", weight: 3, tag: "VOLATILITY" },
+    { term: "crash", weight: 3, tag: "VOLATILITY" },
+    { term: "surge", weight: 2, tag: "MOMENTUM" },
+    { term: "rally", weight: 2, tag: "MOMENTUM" },
+    { term: "plunge", weight: 3, tag: "VOLATILITY" },
+    { term: "dump", weight: 2, tag: "VOLATILITY" },
+    { term: "outflow", weight: 3, tag: "FLOW" },
+    { term: "inflow", weight: 3, tag: "FLOW" },
+    { term: "blackrock", weight: 3, tag: "INST" },
+    { term: "binance", weight: 2, tag: "EXCHANGE" },
+    { term: "halving", weight: 3, tag: "CYCLE" },
+    { term: "all-time high", weight: 3, tag: "MOMENTUM" },
+    { term: "whale", weight: 2, tag: "FLOW" },
+  ];
+
+  function decodeXml(str: string): string {
+    return str
+      .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+      .replace(/&amp;/g, "&")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .trim();
+  }
+
+  app.get(`${prefix}/market/high-impact-news`, async (_request, reply) => {
+    const now = Date.now();
+    if (newsCache && now - newsCache.fetchedAt < NEWS_CACHE_MS) {
+      return reply.send({
+        ok: true,
+        cached: true,
+        fetchedAt: new Date(newsCache.fetchedAt).toISOString(),
+        items: newsCache.items,
+      });
+    }
+
+    const queries = [
+      "https://news.google.com/rss/search?q=bitcoin+OR+ethereum+OR+crypto+ETF+OR+SEC+OR+FOMC&hl=en-US&gl=US&ceid=US:en",
+      "https://news.google.com/rss/search?q=cryptocurrency+market+news+today&hl=en-US&gl=US&ceid=US:en",
+    ];
+
+    const seen = new Set<string>();
+    const parsed: any[] = [];
+
+    for (const feedUrl of queries) {
+      try {
+        const res = await fetch(feedUrl, { signal: AbortSignal.timeout(7000) });
+        if (!res.ok) continue;
+        const xml = await res.text();
+        const itemRegex = /<item>([\s\S]*?)<\/item>/g;
+        let match;
+        while ((match = itemRegex.exec(xml)) && parsed.length < 30) {
+          const block = match[1];
+          const titleRaw = block.match(/<title>([\s\S]*?)<\/title>/)?.[1];
+          const sourceRaw = block.match(/<source[^>]*>([\s\S]*?)<\/source>/)?.[1];
+          const pubRaw = block.match(/<pubDate>([\s\S]*?)<\/pubDate>/)?.[1];
+          const linkRaw = block.match(/<link>([\s\S]*?)<\/link>/)?.[1];
+          if (!titleRaw) continue;
+          const title = decodeXml(titleRaw);
+          const normKey = title.toLowerCase().slice(0, 64);
+          if (seen.has(normKey)) continue;
+          seen.add(normKey);
+
+          const lower = title.toLowerCase();
+          let score = 0;
+          const tags = new Set<string>();
+          for (const rule of HIGH_IMPACT_TERMS) {
+            if (lower.includes(rule.term)) {
+              score += rule.weight;
+              tags.add(rule.tag);
+            }
+          }
+          const publishedMs = pubRaw ? new Date(pubRaw.trim()).getTime() : now;
+          const safePubIso = Number.isFinite(publishedMs) ? new Date(publishedMs).toISOString() : new Date(now).toISOString();
+
+          parsed.push({
+            id: `hin-${parsed.length}-${Math.abs(normKey.length)}`,
+            title,
+            source: sourceRaw ? decodeXml(sourceRaw) : "Crypto News",
+            url: linkRaw ? decodeXml(linkRaw) : "",
+            publishedAt: safePubIso,
+            publishedMs: Number.isFinite(publishedMs) ? publishedMs : 0,
+            score,
+            impact: score >= 3 ? "HIGH" : score >= 1 ? "MEDIUM" : "INFO",
+            tags: Array.from(tags).slice(0, 2),
+          });
+        }
+      } catch {
+        continue;
+      }
+    }
+
+    parsed.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return b.publishedMs - a.publishedMs;
+    });
+
+    const topItems = parsed.slice(0, 12).map(({ publishedMs: _ms, ...rest }) => rest);
+    newsCache = { fetchedAt: now, items: topItems };
+    return reply.send({
+      ok: true,
+      cached: false,
+      fetchedAt: new Date(now).toISOString(),
+      items: topItems,
+    });
+  });
 }

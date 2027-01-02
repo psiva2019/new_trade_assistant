@@ -2,10 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { AudioLines, CalendarClock, History, LayoutGrid, Loader2, Mic, Moon, Settings as SettingsIcon, Shield, Sparkles, Sun } from "lucide-react";
+import { AudioLines, CalendarClock, History, Home, LayoutGrid, Loader2, Mic, Moon, Settings as SettingsIcon, Shield, Sparkles, Sun } from "lucide-react";
 import { apiGet, removeToken } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { useTheme } from "@/context/ThemeContext";
+import { HomeView } from "@/components/mobile/HomeView";
 import { DashboardView } from "@/components/mobile/DashboardView";
 import { HistoryView } from "@/components/mobile/HistoryView";
 import { EventsView } from "@/components/mobile/EventsView";
@@ -27,10 +28,11 @@ import {
   type Report,
 } from "@/components/mobile/types";
 
-type Tab = "dashboard" | "history" | "events" | "agents" | "settings";
+type Tab = "home" | "dashboard" | "history" | "events" | "agents" | "settings";
 
 const TABS: { key: Tab; label: string; icon: typeof LayoutGrid }[] = [
-  { key: "dashboard", label: "Dashboard", icon: LayoutGrid },
+  { key: "home", label: "Home", icon: Home },
+  { key: "dashboard", label: "Trades", icon: LayoutGrid },
   { key: "history", label: "History", icon: History },
   { key: "events", label: "Events", icon: CalendarClock },
   { key: "agents", label: "Agents", icon: Sparkles },
@@ -40,7 +42,7 @@ const TABS: { key: Tab; label: string; icon: typeof LayoutGrid }[] = [
 export default function DashboardPage() {
   const { user, loading: authLoading, signOut } = useAuth();
   const { theme, isDark, palette, toggleTheme } = useTheme();
-  const [activeTab, setActiveTab] = useState<Tab>("dashboard");
+  const [activeTab, setActiveTab] = useState<Tab>("home");
   const [hasActiveEvent, setHasActiveEvent] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
   const [novaOpen, setNovaOpen] = useState(false);
@@ -266,6 +268,17 @@ export default function DashboardPage() {
             </div>
           )}
 
+          {activeTab === "home" && (
+            <HomeView
+              palette={palette}
+              testnet={balances?.testnet !== false}
+              onAskNova={() => {
+                setNovaOpen(true);
+                setNovaMinimized(false);
+              }}
+            />
+          )}
+
           {activeTab === "dashboard" && (
             <DashboardView
               palette={palette}
@@ -330,13 +343,13 @@ export default function DashboardPage() {
           )}
         </main>
 
-        {/* Bottom Tab Bar (5 tabs: Dashboard / History / Events / Agents / Settings) */}
+        {/* Bottom Tab Bar (6 tabs: Home / Trades / History / Events / Agents / Settings) */}
         <nav
           aria-label="Primary navigation"
           className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[540px] z-30 border-t pb-[env(safe-area-inset-bottom)]"
           style={{ backgroundColor: palette.tabBg, borderColor: palette.border }}
         >
-          <div className="grid grid-cols-5 pt-2 pb-1.5">
+          <div className="grid grid-cols-6 pt-2 pb-1.5">
             {TABS.map((t) => {
               const Icon = t.icon;
               const active = activeTab === t.key;

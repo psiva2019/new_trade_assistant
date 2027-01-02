@@ -103,6 +103,9 @@ export function DashboardView({
   const [selectedStep, setSelectedStep] = useState<Decision | null>(null);
   const [showPrompt, setShowPrompt] = useState(false);
   const [expandedCharts, setExpandedCharts] = useState<Record<string, boolean>>({});
+  const [collapsedCards, setCollapsedCards] = useState<Record<string, boolean>>({});
+  const toggleCard = (key: string) =>
+    setCollapsedCards((prev) => ({ ...prev, [key]: !prev[key] }));
   const [syncingPositions, setSyncingPositions] = useState(false);
   const [syncMsg, setSyncMsg] = useState<{ text: string; isError?: boolean } | null>(null);
   const [resolvingPosId, setResolvingPosId] = useState<string | null>(null);
@@ -446,11 +449,14 @@ export function DashboardView({
               size="md"
             />
           </div>
-          <span className="text-[11px] shrink-0" style={{ color: palette.textSubtle }}>
-            {symbols.length} USDT {symbolsLive ? "live" : "default"}
-          </span>
+          <div className="flex items-center gap-1 shrink-0">
+            <span className="text-[11px]" style={{ color: palette.textSubtle }}>
+              {symbols.length} USDT {symbolsLive ? "live" : "default"}
+            </span>
+            <button type="button" onClick={() => toggleCard("analysis")} aria-expanded={!collapsedCards.analysis} aria-label="Toggle Run Agent Analysis" className="shrink-0 p-1 rounded-lg transition active:scale-95" style={{ color: palette.textSubtle }}><ChevronDown className={`w-4 h-4 transition-transform ${collapsedCards.analysis ? "" : "rotate-180"}`} /></button>
+          </div>
         </div>
-
+        <div className={collapsedCards.analysis ? "hidden" : "space-y-2.5"}>
         <div className="grid grid-cols-[1fr_1.45fr] gap-2">
           <button
             type="button"
@@ -784,6 +790,7 @@ export function DashboardView({
             );
           })()}
         </div>
+        </div>
       </div>
 
       {/* 2x2 Summary KPIs */}
@@ -912,8 +919,9 @@ export function DashboardView({
             <RefreshCw className={`w-3 h-3 ${refreshing ? "animate-spin" : ""}`} />
             Refresh
           </button>
+          <button type="button" onClick={() => toggleCard("balance")} aria-expanded={!collapsedCards.balance} aria-label="Toggle Binance Balance" className="shrink-0 p-1 rounded-lg transition active:scale-95" style={{ color: palette.textSubtle }}><ChevronDown className={`w-4 h-4 transition-transform ${collapsedCards.balance ? "" : "rotate-180"}`} /></button>
         </div>
-
+        <div className={collapsedCards.balance ? "hidden" : "space-y-2.5"}>
         <div className="grid grid-cols-2 gap-2">
           <div
             className="rounded-xl border p-2.5 min-w-0"
@@ -1039,6 +1047,7 @@ export function DashboardView({
             </div>
           </div>
         )}
+        </div>
       </div>
 
       {/* Recent Decisions */}
@@ -1073,16 +1082,19 @@ export function DashboardView({
               </span>
             )}
           </div>
-          <button
-            type="button"
-            onClick={confirmClearDecisions}
-            className="text-[12px] font-semibold shrink-0"
-            style={{ color: palette.danger }}
-          >
-            Clear All
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={confirmClearDecisions}
+              className="text-[12px] font-semibold"
+              style={{ color: palette.danger }}
+            >
+              Clear All
+            </button>
+            <button type="button" onClick={() => toggleCard("decisions")} aria-expanded={!collapsedCards.decisions} aria-label="Toggle Recent Decisions" className="shrink-0 p-1 rounded-lg transition active:scale-95" style={{ color: palette.textSubtle }}><ChevronDown className={`w-4 h-4 transition-transform ${collapsedCards.decisions ? "" : "rotate-180"}`} /></button>
+          </div>
         </div>
-
+        <div className={collapsedCards.decisions ? "hidden" : "space-y-2.5"}>
         {visibleRuns.length === 0 ? (
           <p className="text-[13px] text-center py-4" style={{ color: palette.textSubtle }}>
             No executed orders yet. Check Agents tab to inspect HOLD / skipped runs.
@@ -1245,6 +1257,7 @@ export function DashboardView({
             })}
           </div>
         )}
+        </div>
       </div>
 
       {/* Active Positions (Open & Pending Limit Entries Only — closed trades live in History) */}
@@ -1283,8 +1296,9 @@ export function DashboardView({
             <RefreshCw className={`w-3 h-3 ${syncingPositions ? "animate-spin" : ""}`} />
             {syncingPositions ? "Checking…" : "Check Status"}
           </button>
+          <button type="button" onClick={() => toggleCard("positions")} aria-expanded={!collapsedCards.positions} aria-label="Toggle Active Positions" className="shrink-0 p-1 rounded-lg transition active:scale-95" style={{ color: palette.textSubtle }}><ChevronDown className={`w-4 h-4 transition-transform ${collapsedCards.positions ? "" : "rotate-180"}`} /></button>
         </div>
-
+        <div className={collapsedCards.positions ? "hidden" : "space-y-2.5"}>
         {syncMsg && (
           <div
             className="rounded-xl border px-3 py-2 text-[11px] font-medium"
@@ -1518,6 +1532,7 @@ export function DashboardView({
             })}
           </div>
         )}
+        </div>
       </div>
 
       {/* Interval Reports */}
@@ -1525,17 +1540,21 @@ export function DashboardView({
         className="rounded-[18px] border p-3.5 space-y-2.5"
         style={{ backgroundColor: palette.surface, borderColor: palette.border }}
       >
-        <div className="flex items-center gap-1.5">
-          <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
-            Interval Reports
-          </h2>
-          <InfoTip
-            title="Interval Reports"
-            description="Periodic 4-hour portfolio snapshots tracking wallet balance, 4h PnL change, and open position count."
-            palette={palette}
-            size="md"
-          />
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
+              Interval Reports
+            </h2>
+            <InfoTip
+              title="Interval Reports"
+              description="Periodic 4-hour portfolio snapshots tracking wallet balance, 4h PnL change, and open position count."
+              palette={palette}
+              size="md"
+            />
+          </div>
+          <button type="button" onClick={() => toggleCard("reports")} aria-expanded={!collapsedCards.reports} aria-label="Toggle Interval Reports" className="shrink-0 p-1 rounded-lg transition active:scale-95" style={{ color: palette.textSubtle }}><ChevronDown className={`w-4 h-4 transition-transform ${collapsedCards.reports ? "" : "rotate-180"}`} /></button>
         </div>
+        <div className={collapsedCards.reports ? "hidden" : "space-y-2"}>
         {reports.length === 0 ? (
           <p className="text-[13px] text-center py-4" style={{ color: palette.textSubtle }}>
             No reports yet
@@ -1567,6 +1586,7 @@ export function DashboardView({
             ))}
           </div>
         )}
+        </div>
       </div>
 
       {/* Coin Picker Bottom Sheet Modal */}
