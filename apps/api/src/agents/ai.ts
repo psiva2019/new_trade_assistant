@@ -539,3 +539,144 @@ export async function aiPickCoin(
   const reason = isTimeout ? "AI request timed out" : `AI error: ${raw.slice(0, 160)}`;
   return fallbackPick(`${reason} — picked top candidate ${defaultSymbol}`, lastModel, { prompt: `${SCANNER_SYSTEM_PROMPT}\n\nUser: ${prompt}` });
 }
+
+export interface ChatTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface ChatResult extends AiTelemetry {
+  text: string;
+  model?: string;
+  fallback?: boolean;
+  error?: string;
+}
+
+/**
+ * Multi-turn conversational AI call for Ask Nova.
+ * Reuses the same Google AI / OpenAI routing, retry/backoff, and fallback model logic as aiVote.
+ */
+export async function aiChat(
+  ai: AiConfig,
+  systemPrompt: string,
+  turns: ChatTurn[],
+  opts: { timeoutMs?: number; retry?: RetryOpts; maxOutputTokens?: number } = {}
+): Promise<ChatResult> {
+  if (!ai.apiKey) {
+    return { text: "", fallback: true, error: "No AI API key configured" };
+  }
+
+  const timeoutMs = opts.timeoutMs ?? 25000;
+  const maxRetries = opts.retry?.maxRetries ?? 2;
+  const baseDelayMs = opts.retry?.baseDelayMs ?? 1500;
+  const fallbackModel = opts.retry?.fallbackModel;
+  const maxOutputTokens = opts.maxOutputTokens ?? 900;
+
+  const primaryModel = ai.model?.trim() || (isGoogleAi(ai.baseUrl) ? "gemini-helium" : "gpt-4o-mini");
+  const modelsToTry: string[] = [primaryModel];
+  if (fallbackModel?.trim() && fallbackModel.trim() !== primaryModel) {
+    modelsToTry.push(fallbackModel.trim());
+  }
+
+  let lastError: any = null;
+  let lastModel: string | undefined;
+
+  for (const model of modelsToTry) {
+    lastModel = model;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      const isLastAttempt = attempt === maxRetries;
+
+      if (isGoogleAi(ai.baseUrl)) {
+        const cleanBase = (ai.baseUrl ?? "").replace(/\/+$/, "").replace(/\/v1beta$/, "");
+        const url = `${cleanBase}/v1beta/models/${model}:generateContent?key=${ai.apiKey}`;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        const startedAt = Date.now();
+        try {
+          const contents = turns.map((t) => ({
+            role: t.role === "assistant" ? "model" : "user",
+            parts: [{ text: t.content }],
+          }));
+          const res = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: systemPrompt }] },
+              contents,
+              generationConfig: {
+                temperature: Math.min(ai.temperature ?? 0.5, 0.7),
+                maxOutputTokens,
+              },
+            }),
+            signal: controller.signal,
+          });
+          if (!res.ok) {
+            const errText = await res.text().catch(() => "");
+            const err = new Error(`Google AI API error (${res.status}): ${errText.slice(0, 160)}`);
+            (err as any).status = res.status;
+            throw err;
+          }
+          const json = (await res.json()) as any;
+          const latencyMs = Date.now() - startedAt;
+          const usage = extractGoogleUsage(json, model);
+          const parts: any[] = json?.candidates?.[0]?.content?.parts ?? [];
+          const text = parts
+            .filter((p) => !p?.thought && typeof p?.text === "string")
+            .map((p) => p.text)
+            .join("")
+            .trim();
+          if (!text) {
+            throw new Error("Empty response from Google AI");
+          }
+          return { text, model, ...usage, latencyMs };
+        } catch (err: any) {
+          lastError = err;
+          if (!isProviderOverloaded(err) || isLastAttempt) break;
+          await sleep(baseDelayMs * Math.pow(2, attempt));
+        } finally {
+          clearTimeout(timer);
+        }
+      } else {
+        const OpenAI = (await import("openai")).default;
+        const client = new OpenAI({
+          baseURL: ai.baseUrl,
+          apiKey: ai.apiKey,
+          timeout: timeoutMs,
+          maxRetries: 0,
+        });
+        try {
+          const startedAt = Date.now();
+          const completion = await client.chat.completions.create({
+            model,
+            temperature: Math.min(ai.temperature ?? 0.5, 0.7),
+            max_tokens: maxOutputTokens,
+            messages: [
+              { role: "system", content: systemPrompt },
+              ...turns.map((t) => ({ role: t.role, content: t.content })),
+            ],
+          });
+          const latencyMs = Date.now() - startedAt;
+          const usage = extractOpenAiUsage(completion, model);
+          const text = (completion.choices[0]?.message?.content ?? "").trim();
+          if (!text) {
+            throw new Error("Empty response from AI provider");
+          }
+          return { text, model, ...usage, latencyMs };
+        } catch (err: any) {
+          lastError = err;
+          if (!isProviderOverloaded(err) || isLastAttempt) break;
+          await sleep(baseDelayMs * Math.pow(2, attempt));
+        }
+      }
+    }
+  }
+
+  const raw = String(lastError?.message ?? "unknown error");
+  return {
+    text: "",
+    model: lastModel,
+    fallback: true,
+    error: raw.slice(0, 180),
+  };
+}
+

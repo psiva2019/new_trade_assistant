@@ -319,6 +319,25 @@ async function main() {
     await client.query(`CREATE INDEX IF NOT EXISTS idx_market_events_start_at ON market_events(start_at);`);
     await client.query(`CREATE INDEX IF NOT EXISTS idx_event_monitor_runs_user_status ON event_monitor_runs(user_id, status);`);
 
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS chat_messages (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id UUID REFERENCES users(id) ON DELETE CASCADE NOT NULL,
+        role VARCHAR(16) NOT NULL,
+        content TEXT NOT NULL,
+        input_mode VARCHAR(16) NOT NULL DEFAULT 'text',
+        model TEXT,
+        sources JSONB NOT NULL DEFAULT '[]',
+        input_tokens INTEGER,
+        output_tokens INTEGER,
+        total_tokens INTEGER,
+        cost_usd NUMERIC(12,8),
+        latency_ms INTEGER,
+        created_at TIMESTAMP DEFAULT NOW() NOT NULL
+      );
+    `);
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_chat_messages_user_created ON chat_messages(user_id, created_at DESC);`);
+
     console.log("All tables created successfully");
   } finally {
     client.release();

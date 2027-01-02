@@ -140,3 +140,20 @@ export const notifications = pgTable("notifications", {
   data: jsonb("data").notNull().default({}),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
+
+export const chatMessages = pgTable("chat_messages", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  userId: uuid("user_id").references(() => users.id).notNull(),
+  role: text("role").notNull(), // 'user' | 'assistant'
+  content: text("content").notNull(),
+  inputMode: text("input_mode").notNull().default("text"), // 'text' | 'voice'
+  model: text("model"),
+  sources: jsonb("sources").notNull().default([]),
+  inputTokens: integer("input_tokens"),
+  outputTokens: integer("output_tokens"),
+  totalTokens: integer("total_tokens"),
+  costUsd: numeric("cost_usd", { precision: 12, scale: 8 }),
+  latencyMs: integer("latency_ms"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+

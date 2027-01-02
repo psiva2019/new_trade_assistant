@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { CalendarClock, History, LayoutGrid, Loader2, Moon, Settings as SettingsIcon, Shield, Sparkles, Sun } from "lucide-react";
+import { CalendarClock, History, LayoutGrid, Loader2, Mic, Moon, Settings as SettingsIcon, Shield, Sparkles, Sun } from "lucide-react";
 import { apiGet, removeToken } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { useTheme } from "@/context/ThemeContext";
@@ -11,6 +11,7 @@ import { HistoryView } from "@/components/mobile/HistoryView";
 import { EventsView } from "@/components/mobile/EventsView";
 import { AgentsView } from "@/components/mobile/AgentsView";
 import { SettingsView } from "@/components/mobile/SettingsView";
+import { AskNovaSheet } from "@/components/mobile/AskNovaSheet";
 import {
   ACTIVE_RUN_TTL_MS,
   type ActiveRun,
@@ -42,6 +43,7 @@ export default function DashboardPage() {
   const [activeTab, setActiveTab] = useState<Tab>("dashboard");
   const [hasActiveEvent, setHasActiveEvent] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [novaOpen, setNovaOpen] = useState(false);
   const [decisions, setDecisions] = useState<Decision[]>([]);
   const [positions, setPositions] = useState<Position[]>([]);
   const [reports, setReports] = useState<Report[]>([]);
@@ -358,6 +360,26 @@ export default function DashboardPage() {
             })}
           </div>
         </nav>
+
+        {/* Floating "Ask Nova" Chat & Voice Launcher */}
+        {!novaOpen && (
+          <div className="fixed bottom-[calc(4.35rem+env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 w-full max-w-[540px] pointer-events-none z-30 flex justify-end px-3.5">
+            <button
+              type="button"
+              onClick={() => setNovaOpen(true)}
+              aria-label="Ask Nova"
+              className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12px] font-extrabold text-white shadow-lg transition active:scale-95 border border-white/20"
+              style={{
+                background: "linear-gradient(135deg, #2563eb 0%, #7c3aed 100%)",
+              }}
+            >
+              <Mic className="w-3.5 h-3.5" />
+              <span>Ask Nova</span>
+            </button>
+          </div>
+        )}
+
+        <AskNovaSheet open={novaOpen} onClose={() => setNovaOpen(false)} palette={palette} />
       </div>
     </div>
   );
