@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import { ChevronDown, Loader2 } from "lucide-react";
 import type { Palette, ThemeMode } from "@/lib/theme";
 import { apiGet, apiPost, apiPut } from "@/lib/api";
 import { InfoTip } from "./InfoTip";
@@ -13,6 +13,8 @@ interface Props {
   onSaved: () => void;
   onSignOut: () => void;
 }
+
+type SectionKey = "trading" | "binance" | "ai" | "nova" | "risk" | "pair" | "prefs";
 
 export function SettingsView({
   palette,
@@ -28,6 +30,16 @@ export function SettingsView({
     binanceFuturesApiKey: "",
     binanceFuturesApiSecret: "",
     aiApiKey: "",
+    novaAiApiKey: "",
+  });
+  const [openSections, setOpenSections] = useState<Record<SectionKey, boolean>>({
+    trading: true,
+    binance: false,
+    ai: false,
+    nova: false,
+    risk: false,
+    pair: false,
+    prefs: false,
   });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -45,6 +57,10 @@ export function SettingsView({
       .catch((err) => setMsg({ text: err?.message ?? "Failed to load settings", isError: true }))
       .finally(() => setLoading(false));
   }, []);
+
+  const toggleSection = (key: SectionKey) => {
+    setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
 
   const togglePause = async (paused: boolean) => {
     try {
@@ -67,6 +83,9 @@ export function SettingsView({
         aiModel: settings.aiModel?.trim() || undefined,
         aiFallbackModel: settings.aiFallbackModel?.trim() || undefined,
         aiTemperature: Number(settings.aiTemperature ?? 0.7),
+        novaAiBaseUrl: settings.novaAiBaseUrl?.trim() || "",
+        novaAiModel: settings.novaAiModel?.trim() || undefined,
+        novaAiFallbackModel: settings.novaAiFallbackModel?.trim() || undefined,
         riskMaxAllocationPct: Number(settings.riskMaxAllocationPct ?? 10),
         riskMaxOpenPositions: Math.max(1, Math.floor(Number(settings.riskMaxOpenPositions ?? 5))),
         riskMaxLeverage: Math.max(1, Math.floor(Number(settings.riskMaxLeverage ?? 5))),
@@ -83,6 +102,7 @@ export function SettingsView({
           ? { binanceFuturesApiSecret: secrets.binanceFuturesApiSecret.trim() }
           : {}),
         ...(secrets.aiApiKey.trim() ? { aiApiKey: secrets.aiApiKey.trim() } : {}),
+        ...(secrets.novaAiApiKey.trim() ? { novaAiApiKey: secrets.novaAiApiKey.trim() } : {}),
       });
       setSecrets({
         binanceApiKey: "",
@@ -90,6 +110,7 @@ export function SettingsView({
         binanceFuturesApiKey: "",
         binanceFuturesApiSecret: "",
         aiApiKey: "",
+        novaAiApiKey: "",
       });
       onSaved();
       setMsg({ text: "Settings saved successfully." });
@@ -122,17 +143,29 @@ export function SettingsView({
     );
   }
 
-  return (
-    <div className="p-3.5 space-y-3">
-      {/* Trading Controls */}
-      <div
-        className="rounded-[18px] border p-3.5 space-y-3"
-        style={{ backgroundColor: palette.surface, borderColor: palette.border }}
-      >
-        <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
-          Trading Controls
-        </h2>
+  const tradingSummary = `${settings.binanceMode || "SPOT"} · ${settings.testnet !== false ? "Testnet" : "Mainnet"}${settings.paused ? " · PAUSED" : ""}`;
+  const binanceSummary = settings.binanceApiKey
+    ? `Spot saved${settings.binanceFuturesApiKey ? " · Futures saved" : ""}`
+    : "Not configured";
+  const aiSummary = settings.aiModel || (settings.aiApiKey ? "Key saved" : "Default");
+  const novaSummary = settings.novaAiModel
+    ? `${settings.novaAiModel} (dedicated)`
+    : settings.novaAiApiKey
+      ? "Dedicated key saved"
+      : "Inherits main AI";
+  const riskSummary = `${settings.riskMaxAllocationPct ?? 10}% · ${settings.riskMaxOpenPositions ?? 5} pos · ${settings.riskDailyDrawdownKillPct ?? 5}% kill`;
+  const prefsSummary = `${themeMode === "black" ? "Black" : "Light"}${settings.ntfyTopic ? " · ntfy ON" : ""}`;
 
+  return (
+    <div className="p-3.5 space-y-2.5">
+      {/* Trading Controls */}
+      <CollapsibleSection
+        title="Trading Controls"
+        summary={tradingSummary}
+        open={openSections.trading}
+        onToggle={() => toggleSection("trading")}
+        palette={palette}
+      >
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 text-[14px] font-bold" style={{ color: palette.text }}>
@@ -211,23 +244,17 @@ export function SettingsView({
             })}
           </div>
         </div>
-      </div>
+      </CollapsibleSection>
 
       {/* Binance API Keys */}
-      <div
-        className="rounded-[18px] border p-3.5 space-y-2.5"
-        style={{ backgroundColor: palette.surface, borderColor: palette.border }}
+      <CollapsibleSection
+        title="Binance API Keys"
+        summary={binanceSummary}
+        info="Encrypted with AES-256-GCM before storing in the database. Leave blank after saving to keep your existing keys untouched."
+        open={openSections.binance}
+        onToggle={() => toggleSection("binance")}
+        palette={palette}
       >
-        <div className="flex items-center gap-1.5">
-          <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
-            Binance API Keys
-          </h2>
-          <InfoTip
-            title="Binance API Keys"
-            description="Encrypted with AES-256-GCM before storing in the database. Leave blank after saving to keep your existing keys untouched."
-            palette={palette}
-          />
-        </div>
         <Field
           label="Spot API Key"
           info="API key for Binance Spot (or Spot Testnet). Required for balances, charts, and Spot LONG orders."
@@ -262,23 +289,17 @@ export function SettingsView({
           secure
           palette={palette}
         />
-      </div>
+      </CollapsibleSection>
 
-      {/* AI Provider */}
-      <div
-        className="rounded-[18px] border p-3.5 space-y-2.5"
-        style={{ backgroundColor: palette.surface, borderColor: palette.border }}
+      {/* AI Provider (Trading Agents) */}
+      <CollapsibleSection
+        title="AI Provider (Trading Agents)"
+        summary={aiSummary}
+        info="Controls which LLM endpoint and models power the Coin Analyser, TA, Sentiment, Event, and Super agents."
+        open={openSections.ai}
+        onToggle={() => toggleSection("ai")}
+        palette={palette}
       >
-        <div className="flex items-center gap-1.5">
-          <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
-            AI Provider (Gemini / OpenAI)
-          </h2>
-          <InfoTip
-            title="AI Provider"
-            description="Controls which LLM endpoint and models power the Coin Analyser, TA, Sentiment, Event, and Super agents."
-            palette={palette}
-          />
-        </div>
         <Field
           label="AI Base URL"
           info="API endpoint for your LLM provider (e.g. Google Gemini or OpenAI-compatible gateway URL)."
@@ -312,23 +333,61 @@ export function SettingsView({
           secure
           palette={palette}
         />
-      </div>
+      </CollapsibleSection>
+
+      {/* Dedicated Ask Nova AI */}
+      <CollapsibleSection
+        title="Ask Nova AI (Dedicated)"
+        summary={novaSummary}
+        info="Optional dedicated model & API key just for Ask Nova text/voice chat. Using a fast model (like gemini-3.5-flash-lite or gpt-4o-mini) speeds up replies and prevents Load failed timeouts. Leave blank to inherit your main AI Provider."
+        open={openSections.nova}
+        onToggle={() => toggleSection("nova")}
+        palette={palette}
+      >
+        <Field
+          label="Nova Base URL (optional)"
+          info="Leave blank to reuse the main AI Base URL above."
+          value={settings.novaAiBaseUrl || ""}
+          onChange={(v) => setSettings({ ...settings, novaAiBaseUrl: v })}
+          placeholder="Blank = inherit main AI Base URL"
+          palette={palette}
+        />
+        <Field
+          label="Nova Primary Model"
+          info="Dedicated fast model for Ask Nova chat & voice answers (e.g. gemini-3.5-flash-lite or gpt-4o-mini)."
+          value={settings.novaAiModel || ""}
+          onChange={(v) => setSettings({ ...settings, novaAiModel: v })}
+          placeholder="gemini-3.5-flash-lite"
+          palette={palette}
+        />
+        <Field
+          label="Nova Fallback Model"
+          info="Backup model for Ask Nova if the primary model times out or hits rate limits."
+          value={settings.novaAiFallbackModel || ""}
+          onChange={(v) => setSettings({ ...settings, novaAiFallbackModel: v })}
+          placeholder="Optional fallback model"
+          palette={palette}
+        />
+        <Field
+          label="Nova API Key (optional)"
+          info="Dedicated encrypted API key for Ask Nova. Leave blank to reuse your saved main AI API Key."
+          value={secrets.novaAiApiKey}
+          onChange={(v) => setSecrets({ ...secrets, novaAiApiKey: v })}
+          placeholder={settings.novaAiApiKey ? "Saved — blank to keep" : "Blank = inherit main AI key"}
+          secure
+          palette={palette}
+        />
+      </CollapsibleSection>
 
       {/* Risk Rules */}
-      <div
-        className="rounded-[18px] border p-3.5 space-y-2.5"
-        style={{ backgroundColor: palette.surface, borderColor: palette.border }}
+      <CollapsibleSection
+        title="Risk Rules"
+        summary={riskSummary}
+        info="Controls position sizing, leverage caps, concurrent trades, daily drawdown auto-stop, and S/R-bounded Limit/SL/TP prices. All new entries strictly use S/R-checked LIMIT orders (never MARKET entries)."
+        open={openSections.risk}
+        onToggle={() => toggleSection("risk")}
+        palette={palette}
       >
-        <div className="flex items-center gap-1.5">
-          <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
-            Risk Rules
-          </h2>
-          <InfoTip
-            title="Risk Rules"
-            description="Controls position sizing, leverage caps, concurrent trades, daily drawdown auto-stop, and S/R-bounded Limit/SL/TP prices. All new entries strictly use S/R-checked LIMIT orders (never MARKET entries)."
-            palette={palette}
-          />
-        </div>
         <div className="grid grid-cols-2 gap-2">
           <Field
             label="Max Alloc %"
@@ -379,7 +438,7 @@ export function SettingsView({
             palette={palette}
           />
         </div>
-      </div>
+      </CollapsibleSection>
 
       {msg && (
         <div
@@ -405,26 +464,18 @@ export function SettingsView({
       </button>
 
       {/* Link iPhone App */}
-      <div
-        className="rounded-[18px] border p-3.5 space-y-2.5"
-        style={{ backgroundColor: palette.surface, borderColor: palette.border }}
+      <CollapsibleSection
+        title="Link iPhone App"
+        summary={pairCode ? `Code: ${pairCode}` : "6-digit pairing"}
+        info="Generates a short-lived 6-digit code so you can sign into the native iOS app without typing Google credentials."
+        open={openSections.pair}
+        onToggle={() => toggleSection("pair")}
+        palette={palette}
       >
         <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <h2 className="text-[15px] font-extrabold" style={{ color: palette.text }}>
-                Link iPhone App
-              </h2>
-              <InfoTip
-                title="Link iPhone App"
-                description="Generates a short-lived 6-digit code so you can sign into the native iOS app without typing Google credentials."
-                palette={palette}
-              />
-            </div>
-            <p className="text-[11px] mt-0.5" style={{ color: palette.textSubtle }}>
-              One-time 6-digit code for the native iOS app.
-            </p>
-          </div>
+          <p className="text-[11px]" style={{ color: palette.textSubtle }}>
+            One-time 6-digit code for the native iOS app.
+          </p>
           <button
             type="button"
             disabled={pairBusy}
@@ -470,17 +521,16 @@ export function SettingsView({
             </button>
           </div>
         )}
-      </div>
+      </CollapsibleSection>
 
       {/* App Preferences & Notifications */}
-      <div
-        className="rounded-[18px] border p-3.5 space-y-3"
-        style={{ backgroundColor: palette.surface, borderColor: palette.border }}
+      <CollapsibleSection
+        title="App & Notifications"
+        summary={prefsSummary}
+        open={openSections.prefs}
+        onToggle={() => toggleSection("prefs")}
+        palette={palette}
       >
-        <h2 className="text-[16px] font-extrabold" style={{ color: palette.text }}>
-          App &amp; Notifications
-        </h2>
-
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
             <span className="text-[14px] font-semibold" style={{ color: palette.text }}>
@@ -565,7 +615,65 @@ export function SettingsView({
         >
           Sign Out
         </button>
-      </div>
+      </CollapsibleSection>
+    </div>
+  );
+}
+
+function CollapsibleSection({
+  title,
+  summary,
+  info,
+  open,
+  onToggle,
+  palette,
+  children,
+}: {
+  title: string;
+  summary?: string;
+  info?: string;
+  open: boolean;
+  onToggle: () => void;
+  palette: Palette;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      className="rounded-[18px] border overflow-hidden"
+      style={{ backgroundColor: palette.surface, borderColor: palette.border }}
+    >
+      <button
+        type="button"
+        onClick={onToggle}
+        className="w-full px-3.5 py-3 flex items-center justify-between gap-2 text-left transition active:opacity-80"
+      >
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <h2 className="text-[15px] font-extrabold truncate" style={{ color: palette.text }}>
+              {title}
+            </h2>
+            {info && <InfoTip title={title} description={info} palette={palette} />}
+          </div>
+          {summary && !open && (
+            <div className="text-[11px] truncate mt-0.5" style={{ color: palette.textSubtle }}>
+              {summary}
+            </div>
+          )}
+        </div>
+        <ChevronDown
+          className={`w-4 h-4 shrink-0 transition-transform duration-200 ${open ? "rotate-180" : ""}`}
+          style={{ color: palette.textSubtle }}
+        />
+      </button>
+
+      {open && (
+        <div
+          className="px-3.5 pb-3.5 pt-1 space-y-2.5 border-t"
+          style={{ borderColor: palette.border }}
+        >
+          {children}
+        </div>
+      )}
     </div>
   );
 }
@@ -607,7 +715,7 @@ function Field({
         placeholder={placeholder}
         autoCapitalize="none"
         autoCorrect="off"
-        className="w-full rounded-[10px] border px-2.5 py-2 text-[13px] outline-none focus:ring-2 focus:ring-blue-500/50"
+        className="w-full rounded-[10px] border px-3 py-2.5 text-[13px] outline-none"
         style={{
           backgroundColor: palette.inputBg,
           borderColor: palette.border,
@@ -635,17 +743,12 @@ function ToggleSwitch({
       role="switch"
       aria-checked={checked}
       onClick={() => onChange(!checked)}
-      className="relative shrink-0 w-12 h-7 rounded-full border transition-colors"
-      style={{
-        backgroundColor: checked ? activeColor : inactiveColor,
-        borderColor: checked ? activeColor : "rgba(148,163,184,0.3)",
-      }}
+      className="relative w-12 h-7 rounded-full transition-colors shrink-0 border border-white/10"
+      style={{ backgroundColor: checked ? activeColor : inactiveColor }}
     >
       <span
-        className="block w-5 h-5 rounded-full bg-white shadow transition-transform duration-200"
-        style={{
-          transform: checked ? "translateX(22px)" : "translateX(3px)",
-        }}
+        className="absolute top-0.5 w-6 h-6 rounded-full bg-white shadow transition-transform"
+        style={{ left: checked ? "calc(100% - 1.625rem)" : "0.125rem" }}
       />
     </button>
   );

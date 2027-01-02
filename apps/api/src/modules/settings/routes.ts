@@ -18,6 +18,10 @@ const SettingsSchema = z.object({
   aiFallbackModel: z.string().optional(),
   aiApiKey: z.string().optional(),
   aiTemperature: z.number().min(0).max(2).default(0.7),
+  novaAiBaseUrl: z.string().url().optional().or(z.literal("")),
+  novaAiModel: z.string().optional(),
+  novaAiFallbackModel: z.string().optional(),
+  novaAiApiKey: z.string().optional(),
   riskMaxAllocationPct: z.number().min(0).max(100).default(10),
   riskMaxOpenPositions: z.number().int().min(1).default(5),
   riskMaxLeverage: z.number().int().min(1).default(5),
@@ -130,6 +134,9 @@ export function settingsRoutes(app: FastifyInstance, prefix = "") {
         aiModel: s.ai_model,
         aiFallbackModel: s.ai_fallback_model,
         aiTemperature: Number(s.ai_temperature),
+        novaAiBaseUrl: s.nova_ai_base_url ?? null,
+        novaAiModel: s.nova_ai_model ?? null,
+        novaAiFallbackModel: s.nova_ai_fallback_model ?? null,
         riskMaxAllocationPct: Number(s.risk_max_allocation_pct),
         riskMaxOpenPositions: Number(s.risk_max_open_positions),
         riskMaxLeverage: Number(s.risk_max_leverage),
@@ -146,6 +153,7 @@ export function settingsRoutes(app: FastifyInstance, prefix = "") {
         binanceFuturesApiKey: maskStored(s.binance_futures_api_key_enc),
         binanceFuturesApiSecret: maskStored(s.binance_futures_api_secret_enc),
         aiApiKey: maskStored(s.ai_api_key_enc),
+        novaAiApiKey: maskStored(s.nova_ai_api_key_enc),
       });
     }
   );
@@ -189,6 +197,10 @@ export function settingsRoutes(app: FastifyInstance, prefix = "") {
         ? encrypt(data.aiApiKey)
         : existing?.ai_api_key_enc ?? null;
 
+      const novaAiKeyEnc = data.novaAiApiKey
+        ? encrypt(data.novaAiApiKey)
+        : existing?.nova_ai_api_key_enc ?? null;
+
       const values = [
         userId,
         keyEnc,
@@ -211,6 +223,10 @@ export function settingsRoutes(app: FastifyInstance, prefix = "") {
         data.autoPickEnabled ?? existing?.auto_pick_enabled ?? false,
         data.autoPickIntervalMins ?? existing?.auto_pick_interval_mins ?? 10,
         data.ntfyTopic !== undefined ? (data.ntfyTopic.trim() || null) : (existing?.ntfy_topic ?? null),
+        data.novaAiBaseUrl?.trim() || null,
+        data.novaAiModel?.trim() || null,
+        data.novaAiFallbackModel?.trim() || null,
+        novaAiKeyEnc,
       ];
 
       if (existing) {
@@ -225,6 +241,8 @@ export function settingsRoutes(app: FastifyInstance, prefix = "") {
             risk_sl_pct=$17, risk_tp_pct=$18,
             auto_pick_enabled=$19, auto_pick_interval_mins=$20,
             ntfy_topic=$21,
+            nova_ai_base_url=$22, nova_ai_model=$23,
+            nova_ai_fallback_model=$24, nova_ai_api_key_enc=$25,
             updated_at=NOW()
           WHERE user_id=$1`,
           values
@@ -238,8 +256,9 @@ export function settingsRoutes(app: FastifyInstance, prefix = "") {
              ai_api_key_enc, ai_temperature,
              risk_max_allocation_pct, risk_max_open_positions, risk_max_leverage,
              risk_daily_drawdown_kill_pct, risk_sl_pct, risk_tp_pct,
-             auto_pick_enabled, auto_pick_interval_mins, ntfy_topic)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`,
+             auto_pick_enabled, auto_pick_interval_mins, ntfy_topic,
+             nova_ai_base_url, nova_ai_model, nova_ai_fallback_model, nova_ai_api_key_enc)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)`,
           values
         );
       }

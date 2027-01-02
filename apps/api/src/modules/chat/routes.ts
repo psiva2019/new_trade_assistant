@@ -60,14 +60,27 @@ function getQueueByName(name: (typeof ALLOWED_QUEUE_NAMES)[number]) {
 }
 
 function loadAiConfigFromSettings(settingsRow: any | null): AiConfig {
-  const baseUrl = settingsRow?.ai_base_url || env.AI_BASE_URL;
+  const baseUrl =
+    settingsRow?.nova_ai_base_url ||
+    settingsRow?.ai_base_url ||
+    env.AI_BASE_URL;
   const isGoogle = Boolean(baseUrl && baseUrl.includes("generativelanguage.googleapis.com"));
-  const aiApiKey = decryptOrUndefined(settingsRow?.ai_api_key_enc) || env.AI_API_KEY;
+  const aiApiKey =
+    decryptOrUndefined(settingsRow?.nova_ai_api_key_enc) ||
+    decryptOrUndefined(settingsRow?.ai_api_key_enc) ||
+    env.AI_API_KEY;
   const tempRaw = Number(settingsRow?.ai_temperature ?? env.AI_TEMPERATURE);
   return {
     baseUrl,
-    model: settingsRow?.ai_model || env.AI_MODEL || (isGoogle ? "gemini-helium" : "gpt-4o-mini"),
-    fallbackModel: settingsRow?.ai_fallback_model || env.AI_FALLBACK_MODEL,
+    model:
+      settingsRow?.nova_ai_model ||
+      settingsRow?.ai_model ||
+      env.AI_MODEL ||
+      (isGoogle ? "gemini-helium" : "gpt-4o-mini"),
+    fallbackModel:
+      settingsRow?.nova_ai_fallback_model ||
+      settingsRow?.ai_fallback_model ||
+      env.AI_FALLBACK_MODEL,
     apiKey: aiApiKey,
     temperature: Number.isFinite(tempRaw) ? tempRaw : 0.5,
   };
@@ -410,17 +423,20 @@ export function chatRoutes(app: FastifyInstance, prefix = "") {
     { preHandler: [authenticate] },
     async (request, reply) => {
       const userId = (request.user as { sub: string }).sub;
-      const rows = (await query("SELECT ai_api_key_enc, ai_model FROM user_settings WHERE user_id = $1 LIMIT 1", [
-        userId,
-      ])) as any[];
+      const rows = (await query(
+        "SELECT ai_api_key_enc, ai_model, nova_ai_api_key_enc, nova_ai_model FROM user_settings WHERE user_id = $1 LIMIT 1",
+        [userId]
+      )) as any[];
       const s = rows[0] ?? null;
+      const dedicatedModel = Boolean(s?.nova_ai_model || s?.nova_ai_api_key_enc);
       return reply.send({
         ok: true,
         assistantName: ASSISTANT_NAME,
         assistantTitle: ASSISTANT_TITLE,
-        greeting: `Hi! I'm ${ASSISTANT_NAME}. Ask me about your positions, PnL, recent alerts, AI decisions, events, or why no entries fired.`,
-        aiConfigured: Boolean(s?.ai_api_key_enc || env.AI_API_KEY),
-        model: s?.ai_model || env.AI_MODEL || null,
+        greeting: `Hi! I'm ${ASSISTANT_NAME}. Ask me about your positions, PnL, live prices, alerts, AI decisions, or why no entries fired.`,
+        aiConfigured: Boolean(s?.nova_ai_api_key_enc || s?.ai_api_key_enc || env.AI_API_KEY),
+        model: s?.nova_ai_model || s?.ai_model || env.AI_MODEL || null,
+        dedicatedModel,
         quickPrompts: ALL_QUICK_PROMPTS,
       });
     }

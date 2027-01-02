@@ -161,6 +161,8 @@ export function AskNovaSheet({
   const [quickPrompts, setQuickPrompts] = useState<string[]>(DEFAULT_QUICK_PROMPTS);
   const [assistantTitle, setAssistantTitle] = useState("Ask Nova");
   const [aiConfigured, setAiConfigured] = useState<boolean | null>(null);
+  const [activeModel, setActiveModel] = useState<string | null>(null);
+  const [dedicatedModel, setDedicatedModel] = useState(false);
   const [input, setInput] = useState("");
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [sending, setSending] = useState(false);
@@ -181,6 +183,7 @@ export function AskNovaSheet({
   const [speechSupported, setSpeechSupported] = useState(true);
 
   const recognitionRef = useRef<any>(null);
+  const startingMicRef = useRef(false);
   const transcriptRef = useRef("");
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const loadedOnceRef = useRef(false);
@@ -266,18 +269,43 @@ export function AskNovaSheet({
     [stopSpeaking]
   );
 
-  const stopListening = useCallback(() => {
-    if (recognitionRef.current) {
+  const teardownRecognition = useCallback((abortFirst = false) => {
+    const rec = recognitionRef.current;
+    recognitionRef.current = null;
+    if (rec) {
+      rec.onstart = null;
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
       try {
-        recognitionRef.current.stop();
+        if (abortFirst && typeof rec.abort === "function") {
+          rec.abort();
+        } else if (typeof rec.stop === "function") {
+          rec.stop();
+        }
       } catch {
         // ignore
       }
-      recognitionRef.current = null;
     }
-    setListening(false);
-    setInterimTranscript("");
+    startingMicRef.current = false;
   }, []);
+
+  const stopListening = useCallback(() => {
+    const spoken = transcriptRef.current.trim();
+    const hadRec = Boolean(recognitionRef.current);
+    if (hadRec && spoken) {
+      // Let onend fire naturally so spoken transcript is delivered
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        teardownRecognition(true);
+      }
+    } else {
+      teardownRecognition(true);
+      setListening(false);
+      setInterimTranscript("");
+    }
+  }, [teardownRecognition]);
 
   // Load history the first time Nova opens; keep state alive across minimize/restore!
   useEffect(() => {
@@ -306,6 +334,8 @@ export function AskNovaSheet({
           setQuickPrompts(info.quickPrompts);
         }
         if (typeof info?.aiConfigured === "boolean") setAiConfigured(info.aiConfigured);
+        if (typeof info?.model === "string") setActiveModel(info.model);
+        if (typeof info?.dedicatedModel === "boolean") setDedicatedModel(info.dedicatedModel);
         setMessages(Array.isArray(hist?.messages) ? hist.messages : []);
       })
       .catch((err: any) => {
@@ -369,13 +399,28 @@ export function AskNovaSheet({
       setSending(true);
 
       const wantVoiceReply = mode === "voice" || voiceModeRef.current;
+      const isTransientFetchError = (err: any) => {
+        const m = String(err?.message ?? "").toLowerCase();
+        return m.includes("load failed") || m.includes("failed to fetch") || m.includes("networkerror");
+      };
 
       try {
-        const res = (await apiPost("/api/chat/message", {
-          message: text,
-          inputMode: mode,
-          voiceReply: wantVoiceReply,
-        })) as any;
+        let res: any;
+        try {
+          res = await apiPost("/api/chat/message", {
+            message: text,
+            inputMode: mode,
+            voiceReply: wantVoiceReply,
+          });
+        } catch (firstErr: any) {
+          if (!isTransientFetchError(firstErr)) throw firstErr;
+          await new Promise((r) => window.setTimeout(r, 1200));
+          res = await apiPost("/api/chat/message", {
+            message: text,
+            inputMode: mode,
+            voiceReply: wantVoiceReply,
+          });
+        }
 
         const userMsg: ChatMessageItem = res.userMessage;
         const assistantMsg: ChatMessageItem = res.message;
@@ -386,7 +431,6 @@ export function AskNovaSheet({
           assistantMsg,
         ]);
 
-        // If user minimized while waiting, flag unread badge on the floating pill
         if (minimizedRef.current || !openRef.current) {
           setHasUnread(true);
         }
@@ -399,7 +443,11 @@ export function AskNovaSheet({
           speakText(assistantMsg.content, assistantMsg.id);
         }
       } catch (err: any) {
-        setError(err?.message ?? "Nova could not respond right now");
+        const rawMsg = String(err?.message ?? "Nova could not respond right now");
+        const friendly = isTransientFetchError(err)
+          ? "Connection dropped (Load failed). Try a faster dedicated Nova model in Settings or tap Re-ask."
+          : rawMsg;
+        setError(friendly);
         setMessages((prev) => prev.filter((m) => m.id !== tempId));
       } finally {
         setSending(false);
@@ -414,64 +462,79 @@ export function AskNovaSheet({
       setError("Voice input is not supported in this browser. Try Chrome or iOS Safari.");
       return;
     }
+    if (startingMicRef.current) return;
+    startingMicRef.current = true;
+
     stopSpeaking();
+    teardownRecognition(true);
     setError(null);
     transcriptRef.current = "";
     setInterimTranscript("");
 
-    const recognition = new Ctor();
-    recognition.lang = "en-US";
-    recognition.interimResults = true;
-    recognition.continuous = false;
-    recognition.maxAlternatives = 1;
+    // Short delay lets iOS Safari release the previous audio/speech session cleanly
+    window.setTimeout(() => {
+      if (!openRef.current) {
+        startingMicRef.current = false;
+        return;
+      }
+      const recognition = new Ctor();
+      recognition.lang = "en-US";
+      recognition.interimResults = true;
+      recognition.continuous = false;
+      recognition.maxAlternatives = 1;
 
-    recognition.onstart = () => setListening(true);
+      recognition.onstart = () => {
+        startingMicRef.current = false;
+        setListening(true);
+      };
 
-    recognition.onresult = (event: any) => {
-      let finalChunk = "";
-      let interimChunk = "";
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const res = event.results[i];
-        const piece = res?.[0]?.transcript ?? "";
-        if (res.isFinal) {
-          finalChunk += piece;
-        } else {
-          interimChunk += piece;
+      recognition.onresult = (event: any) => {
+        let finalChunk = "";
+        let interimChunk = "";
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const res = event.results[i];
+          const piece = res?.[0]?.transcript ?? "";
+          if (res.isFinal) {
+            finalChunk += piece;
+          } else {
+            interimChunk += piece;
+          }
         }
-      }
-      if (finalChunk) {
-        transcriptRef.current = `${transcriptRef.current} ${finalChunk}`.trim();
-      }
-      setInterimTranscript(`${transcriptRef.current} ${interimChunk}`.trim());
-    };
+        if (finalChunk) {
+          transcriptRef.current = `${transcriptRef.current} ${finalChunk}`.trim();
+        }
+        setInterimTranscript(`${transcriptRef.current} ${interimChunk}`.trim());
+      };
 
-    recognition.onerror = (event: any) => {
-      const code = event?.error ?? "unknown";
-      if (code !== "aborted" && code !== "no-speech") {
-        setError(`Mic error: ${code}`);
-      }
-      setListening(false);
-      recognitionRef.current = null;
-    };
+      recognition.onerror = (event: any) => {
+        const code = event?.error ?? "unknown";
+        if (code !== "aborted" && code !== "no-speech") {
+          setError(`Mic error: ${code}. Tap the mic again to retry.`);
+        }
+        teardownRecognition(false);
+        setListening(false);
+      };
 
-    recognition.onend = () => {
-      const spoken = transcriptRef.current.trim();
-      recognitionRef.current = null;
-      setListening(false);
-      setInterimTranscript("");
-      if (spoken) {
-        void sendMessage(spoken, "voice");
-      }
-    };
+      recognition.onend = () => {
+        const spoken = transcriptRef.current.trim();
+        teardownRecognition(false);
+        setListening(false);
+        setInterimTranscript("");
+        if (spoken) {
+          void sendMessage(spoken, "voice");
+        }
+      };
 
-    recognitionRef.current = recognition;
-    try {
-      recognition.start();
-    } catch (err: any) {
-      setListening(false);
-      setError(err?.message ?? "Could not start microphone");
-    }
-  }, [sendMessage, stopSpeaking]);
+      recognitionRef.current = recognition;
+      try {
+        recognition.start();
+      } catch (err: any) {
+        teardownRecognition(true);
+        setListening(false);
+        setError(err?.message ?? "Could not start microphone. Tap again.");
+      }
+    }, 180);
+  }, [sendMessage, stopSpeaking, teardownRecognition]);
 
   const handleClear = async () => {
     if (messages.length === 0) return;
@@ -490,6 +553,10 @@ export function AskNovaSheet({
   const visible = open && !minimized;
   if (!visible) return null;
 
+  const modelTag = activeModel
+    ? `${activeModel}${dedicatedModel ? " (dedicated)" : ""}`
+    : null;
+
   const statusLabel = listening
     ? "Listening..."
     : sending
@@ -498,7 +565,9 @@ export function AskNovaSheet({
         ? "Speaking..."
         : aiConfigured === false
           ? "Live DB mode"
-          : "Ready";
+          : modelTag
+            ? `Ready · ${modelTag}`
+            : "Ready";
 
   const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant");
 

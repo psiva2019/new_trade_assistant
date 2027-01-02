@@ -338,6 +338,11 @@ async function main() {
     `);
     await client.query(`CREATE INDEX IF NOT EXISTS idx_chat_messages_user_created ON chat_messages(user_id, created_at DESC);`);
 
+    await client.query(`ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS nova_ai_base_url TEXT;`);
+    await client.query(`ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS nova_ai_model TEXT;`);
+    await client.query(`ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS nova_ai_fallback_model TEXT;`);
+    await client.query(`ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS nova_ai_api_key_enc TEXT;`);
+
     console.log("All tables created successfully");
   } finally {
     client.release();
