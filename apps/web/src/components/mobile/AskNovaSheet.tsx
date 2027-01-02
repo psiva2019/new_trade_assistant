@@ -3,9 +3,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AudioLines,
+  Check,
+  Copy,
+  FileText,
   Loader2,
   Mic,
   MicOff,
+  Minus,
+  RotateCcw,
   Send,
   Sparkles,
   Square,
@@ -30,9 +35,20 @@ export interface ChatMessageItem {
   created_at?: string;
 }
 
+export interface NovaBackgroundStatus {
+  sending: boolean;
+  listening: boolean;
+  speaking: boolean;
+  hasUnread: boolean;
+  elapsedSec: number;
+}
+
 interface AskNovaSheetProps {
   open: boolean;
+  minimized: boolean;
+  onMinimize: () => void;
   onClose: () => void;
+  onStatusChange?: (status: NovaBackgroundStatus) => void;
   palette: Palette;
 }
 
@@ -64,7 +80,83 @@ function getSpeechRecognitionCtor(): (new () => any) | null {
   return w.SpeechRecognition || w.webkitSpeechRecognition || null;
 }
 
-export function AskNovaSheet({ open, onClose, palette }: AskNovaSheetProps) {
+/**
+ * Copy text to clipboard with textarea fallback so copy works reliably on iOS Safari.
+ */
+async function copyToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // fall through to legacy fallback
+    }
+  }
+  if (typeof document === "undefined") return false;
+  try {
+    const el = document.createElement("textarea");
+    el.value = text;
+    el.setAttribute("readonly", "");
+    el.style.position = "fixed";
+    el.style.left = "-9999px";
+    el.style.opacity = "0";
+    document.body.appendChild(el);
+    el.select();
+    el.setSelectionRange(0, text.length);
+    const ok = document.execCommand("copy");
+    document.body.removeChild(el);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function formatTimeShort(iso?: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+/**
+ * Lightweight inline formatter for **bold** and `code` inside assistant bubbles.
+ */
+function renderInlineMarkdown(text: string, isUser: boolean, palette: Palette) {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return (
+        <strong key={idx} className="font-extrabold">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return (
+        <code
+          key={idx}
+          className="px-1 py-0.5 rounded text-[12px] font-mono"
+          style={{
+            backgroundColor: isUser ? "rgba(255,255,255,0.2)" : palette.surfaceAlt,
+            color: isUser ? "#fff" : palette.text,
+          }}
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <span key={idx}>{part}</span>;
+  });
+}
+
+export function AskNovaSheet({
+  open,
+  minimized,
+  onMinimize,
+  onClose,
+  onStatusChange,
+  palette,
+}: AskNovaSheetProps) {
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const [quickPrompts, setQuickPrompts] = useState<string[]>(DEFAULT_QUICK_PROMPTS);
   const [assistantTitle, setAssistantTitle] = useState("Ask Nova");
@@ -72,7 +164,13 @@ export function AskNovaSheet({ open, onClose, palette }: AskNovaSheetProps) {
   const [input, setInput] = useState("");
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [sending, setSending] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [hasUnread, setHasUnread] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Copy feedback
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copiedAll, setCopiedAll] = useState(false);
 
   // Voice states
   const [voiceMode, setVoiceMode] = useState(false);
@@ -85,8 +183,11 @@ export function AskNovaSheet({ open, onClose, palette }: AskNovaSheetProps) {
   const recognitionRef = useRef<any>(null);
   const transcriptRef = useRef("");
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const loadedOnceRef = useRef(false);
   const voiceModeRef = useRef(voiceMode);
   const autoSpeakRef = useRef(autoSpeak);
+  const openRef = useRef(open);
+  const minimizedRef = useRef(minimized);
 
   useEffect(() => {
     voiceModeRef.current = voiceMode;
@@ -97,10 +198,42 @@ export function AskNovaSheet({ open, onClose, palette }: AskNovaSheetProps) {
   }, [autoSpeak]);
 
   useEffect(() => {
+    openRef.current = open;
+    minimizedRef.current = minimized;
+    if (open && !minimized) {
+      setHasUnread(false);
+    }
+  }, [open, minimized]);
+
+  useEffect(() => {
     if (typeof window !== "undefined") {
       setSpeechSupported(Boolean(getSpeechRecognitionCtor()));
     }
   }, []);
+
+  // Elapsed timer while Nova is thinking (great feedback when minimized or waiting on thinking models)
+  useEffect(() => {
+    if (!sending) {
+      setElapsedSec(0);
+      return;
+    }
+    const started = Date.now();
+    const id = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - started) / 1000));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [sending]);
+
+  // Publish live background status to dashboard floating pill
+  useEffect(() => {
+    onStatusChange?.({
+      sending,
+      listening,
+      speaking: Boolean(speakingId),
+      hasUnread,
+      elapsedSec,
+    });
+  }, [sending, listening, speakingId, hasUnread, elapsedSec, onStatusChange]);
 
   const stopSpeaking = useCallback(() => {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
@@ -146,21 +279,25 @@ export function AskNovaSheet({ open, onClose, palette }: AskNovaSheetProps) {
     setInterimTranscript("");
   }, []);
 
+  // Load history the first time Nova opens; keep state alive across minimize/restore!
   useEffect(() => {
     if (!open) {
-      stopListening();
-      stopSpeaking();
-      setVoiceMode(false);
+      // Only stop voice when truly closed (not minimized)
+      if (!minimized) {
+        stopListening();
+        stopSpeaking();
+        setVoiceMode(false);
+      }
       return;
     }
+    if (loadedOnceRef.current) return;
+    loadedOnceRef.current = true;
     let cancelled = false;
     setLoadingHistory(true);
     setError(null);
     Promise.all([
       apiGet("/api/chat/info").catch(() => null),
-      apiGet("/api/chat/history?limit=40").catch((err: any) => {
-        throw err;
-      }),
+      apiGet("/api/chat/history?limit=40"),
     ])
       .then(([info, hist]) => {
         if (cancelled) return;
@@ -172,6 +309,7 @@ export function AskNovaSheet({ open, onClose, palette }: AskNovaSheetProps) {
         setMessages(Array.isArray(hist?.messages) ? hist.messages : []);
       })
       .catch((err: any) => {
+        loadedOnceRef.current = false;
         if (!cancelled) setError(err?.message ?? "Failed to load chat history");
       })
       .finally(() => {
@@ -181,12 +319,32 @@ export function AskNovaSheet({ open, onClose, palette }: AskNovaSheetProps) {
     return () => {
       cancelled = true;
     };
-  }, [open, stopListening, stopSpeaking]);
+  }, [open, minimized, stopListening, stopSpeaking]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || minimized) return;
     scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, sending, open]);
+  }, [messages, sending, open, minimized]);
+
+  const handleCopyMessage = useCallback(async (id: string, text: string) => {
+    const ok = await copyToClipboard(text);
+    if (ok) {
+      setCopiedId(id);
+      window.setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1800);
+    }
+  }, []);
+
+  const handleCopyAll = useCallback(async () => {
+    if (messages.length === 0) return;
+    const transcript = messages
+      .map((m) => `${m.role === "user" ? "You" : "Nova"}:\n${m.content}`)
+      .join("\n\n---\n\n");
+    const ok = await copyToClipboard(transcript);
+    if (ok) {
+      setCopiedAll(true);
+      window.setTimeout(() => setCopiedAll(false), 1800);
+    }
+  }, [messages]);
 
   const sendMessage = useCallback(
     async (rawText: string, mode: "text" | "voice" = "text") => {
@@ -228,7 +386,16 @@ export function AskNovaSheet({ open, onClose, palette }: AskNovaSheetProps) {
           assistantMsg,
         ]);
 
-        if ((mode === "voice" || voiceModeRef.current) && autoSpeakRef.current && assistantMsg?.content) {
+        // If user minimized while waiting, flag unread badge on the floating pill
+        if (minimizedRef.current || !openRef.current) {
+          setHasUnread(true);
+        }
+
+        if (
+          (mode === "voice" || voiceModeRef.current) &&
+          autoSpeakRef.current &&
+          assistantMsg?.content
+        ) {
           speakText(assistantMsg.content, assistantMsg.id);
         }
       } catch (err: any) {
@@ -258,9 +425,7 @@ export function AskNovaSheet({ open, onClose, palette }: AskNovaSheetProps) {
     recognition.continuous = false;
     recognition.maxAlternatives = 1;
 
-    recognition.onstart = () => {
-      setListening(true);
-    };
+    recognition.onstart = () => setListening(true);
 
     recognition.onresult = (event: any) => {
       let finalChunk = "";
@@ -314,18 +479,21 @@ export function AskNovaSheet({ open, onClose, palette }: AskNovaSheetProps) {
     try {
       await apiDelete("/api/chat/history");
       setMessages([]);
+      setHasUnread(false);
       setError(null);
     } catch (err: any) {
       setError(err?.message ?? "Failed to clear chat history");
     }
   };
 
-  if (!open) return null;
+  // Stay mounted when minimized so background requests & TTS never get canceled!
+  const visible = open && !minimized;
+  if (!visible) return null;
 
   const statusLabel = listening
     ? "Listening..."
     : sending
-      ? "Checking DB & logs..."
+      ? `Checking DB & logs... ${elapsedSec}s`
       : speakingId
         ? "Speaking..."
         : aiConfigured === false
@@ -337,7 +505,7 @@ export function AskNovaSheet({ open, onClose, palette }: AskNovaSheetProps) {
   return (
     <div
       className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-sm"
-      onClick={onClose}
+      onClick={onMinimize}
     >
       <div
         className="w-full max-w-[540px] h-[88dvh] sm:h-[78dvh] rounded-t-[24px] sm:rounded-[24px] border flex flex-col overflow-hidden shadow-2xl"
@@ -346,13 +514,13 @@ export function AskNovaSheet({ open, onClose, palette }: AskNovaSheetProps) {
       >
         {/* Header */}
         <header
-          className="shrink-0 px-4 py-3 border-b flex items-center justify-between gap-2"
+          className="shrink-0 px-3.5 py-3 border-b flex items-center justify-between gap-2"
           style={{ backgroundColor: palette.surface, borderColor: palette.border }}
         >
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
             <div
-              className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
-                listening || speakingId ? "animate-pulse" : ""
+              className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
+                listening || speakingId || sending ? "animate-pulse" : ""
               }`}
               style={{
                 background: "linear-gradient(135deg, #2563eb 0%, #7c3aed 100%)",
@@ -363,12 +531,12 @@ export function AskNovaSheet({ open, onClose, palette }: AskNovaSheetProps) {
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <h2 className="text-[15px] font-extrabold truncate" style={{ color: palette.text }}>
+                <h2 className="text-[14px] font-extrabold truncate" style={{ color: palette.text }}>
                   {assistantTitle}
                 </h2>
                 <InfoTip
                   title={assistantTitle}
-                  description="Your built-in read-only text & voice assistant. Ask about positions, PnL, alerts, AI decisions, market events, or why no entries fired. Nova inspects your live DB tables and logs — it never exposes API keys or places trades."
+                  description="Your built-in read-only text & voice assistant. Tap Minimize (–) to keep Nova working in the background while you browse tabs. Tap Copy on any message (or Copy All in the header) to share requests & responses."
                   palette={palette}
                 />
               </div>
@@ -383,7 +551,7 @@ export function AskNovaSheet({ open, onClose, palette }: AskNovaSheetProps) {
                         : palette.success,
                   }}
                 />
-                <span>{statusLabel}</span>
+                <span className="truncate">{statusLabel}</span>
               </div>
             </div>
           </div>
@@ -397,14 +565,14 @@ export function AskNovaSheet({ open, onClose, palette }: AskNovaSheetProps) {
               }}
               aria-label={autoSpeak ? "Mute voice replies" : "Unmute voice replies"}
               title={autoSpeak ? "Voice replies ON" : "Voice replies OFF"}
-              className="p-2 rounded-xl border transition active:scale-95"
+              className="p-1.5 rounded-xl border transition active:scale-95"
               style={{
                 backgroundColor: autoSpeak ? palette.surfaceAccent : palette.surfaceAlt,
                 borderColor: autoSpeak ? palette.primary : palette.border,
                 color: autoSpeak ? palette.primary : palette.textSubtle,
               }}
             >
-              {autoSpeak ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+              {autoSpeak ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
             </button>
 
             <button
@@ -416,7 +584,7 @@ export function AskNovaSheet({ open, onClose, palette }: AskNovaSheetProps) {
               }}
               aria-label={voiceMode ? "Switch to text chat" : "Switch to voice chat"}
               title={voiceMode ? "Text chat" : "Voice chat"}
-              className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border text-[11px] font-bold transition active:scale-95"
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-xl border text-[11px] font-bold transition active:scale-95"
               style={{
                 backgroundColor: voiceMode ? palette.primary : palette.surfaceAlt,
                 borderColor: voiceMode ? palette.primary : palette.border,
@@ -424,29 +592,62 @@ export function AskNovaSheet({ open, onClose, palette }: AskNovaSheetProps) {
               }}
             >
               <AudioLines className="w-3.5 h-3.5" />
-              <span>{voiceMode ? "Chat" : "Voice"}</span>
+              <span className="hidden xs:inline">{voiceMode ? "Chat" : "Voice"}</span>
             </button>
+
+            {messages.length > 0 && (
+              <button
+                type="button"
+                onClick={() => void handleCopyAll()}
+                aria-label="Copy full chat transcript"
+                title={copiedAll ? "Copied all!" : "Copy full chat"}
+                className="p-1.5 rounded-xl border transition active:scale-95"
+                style={{
+                  backgroundColor: copiedAll ? palette.successBg : palette.surfaceAlt,
+                  borderColor: copiedAll ? palette.success : palette.border,
+                  color: copiedAll ? palette.success : palette.textSubtle,
+                }}
+              >
+                {copiedAll ? <Check className="w-3.5 h-3.5" /> : <FileText className="w-3.5 h-3.5" />}
+              </button>
+            )}
 
             <button
               type="button"
               onClick={() => void handleClear()}
               aria-label="Clear chat history"
               title="Clear history"
-              className="p-2 rounded-xl border transition active:scale-95"
+              className="p-1.5 rounded-xl border transition active:scale-95"
               style={{
                 backgroundColor: palette.surfaceAlt,
                 borderColor: palette.border,
                 color: palette.textSubtle,
               }}
             >
-              <Trash2 className="w-4 h-4" />
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={onMinimize}
+              aria-label="Minimize Ask Nova to background"
+              title="Minimize to background"
+              className="p-1.5 rounded-xl border transition active:scale-95"
+              style={{
+                backgroundColor: palette.surfaceAlt,
+                borderColor: palette.border,
+                color: palette.text,
+              }}
+            >
+              <Minus className="w-3.5 h-3.5" />
             </button>
 
             <button
               type="button"
               onClick={onClose}
               aria-label="Close Ask Nova"
-              className="p-2 rounded-xl transition active:scale-95"
+              title="Close"
+              className="p-1.5 rounded-xl transition active:scale-95"
               style={{ color: palette.textSubtle }}
             >
               <X className="w-4 h-4" />
@@ -465,7 +666,7 @@ export function AskNovaSheet({ open, onClose, palette }: AskNovaSheetProps) {
                 {listening
                   ? "Go ahead, I'm listening..."
                   : sending
-                    ? "Reviewing your tables and logs..."
+                    ? `Reviewing your tables and logs... ${elapsedSec}s`
                     : speakingId
                       ? "Nova is speaking..."
                       : "Tap the orb to talk to Nova"}
@@ -477,7 +678,6 @@ export function AskNovaSheet({ open, onClose, palette }: AskNovaSheetProps) {
               )}
             </div>
 
-            {/* Pulsing Siri-style Orb */}
             <button
               type="button"
               disabled={sending}
@@ -518,38 +718,56 @@ export function AskNovaSheet({ open, onClose, palette }: AskNovaSheetProps) {
             <div className="w-full max-w-[400px] space-y-3">
               {!speechSupported && (
                 <p className="text-[11px]" style={{ color: palette.warning }}>
-                  Speech recognition is not supported in this browser. Use text chat below or open in Chrome / iOS Safari.
+                  Speech recognition is not supported in this browser. Use text chat or open in Chrome / iOS Safari.
                 </p>
               )}
               {lastAssistant && (
                 <div
-                  className="rounded-2xl border p-3.5 text-left max-h-[150px] overflow-y-auto"
+                  className="rounded-2xl border p-3.5 text-left max-h-[160px] overflow-y-auto"
                   style={{ backgroundColor: palette.surface, borderColor: palette.border }}
                 >
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <span className="text-[10px] font-bold uppercase" style={{ color: palette.primary }}>
                       Last Reply
                     </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        speakingId === lastAssistant.id
-                          ? stopSpeaking()
-                          : speakText(lastAssistant.content, lastAssistant.id)
-                      }
-                      className="text-[11px] font-bold inline-flex items-center gap-1"
-                      style={{ color: palette.primary }}
-                    >
-                      {speakingId === lastAssistant.id ? (
-                        <>
-                          <Square className="w-3 h-3 fill-current" /> Stop
-                        </>
-                      ) : (
-                        <>
-                          <Volume2 className="w-3.5 h-3.5" /> Replay
-                        </>
-                      )}
-                    </button>
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyMessage(lastAssistant.id, lastAssistant.content)}
+                        className="text-[11px] font-bold inline-flex items-center gap-1"
+                        style={{ color: copiedId === lastAssistant.id ? palette.success : palette.textSubtle }}
+                      >
+                        {copiedId === lastAssistant.id ? (
+                          <>
+                            <Check className="w-3 h-3" /> Copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" /> Copy
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          speakingId === lastAssistant.id
+                            ? stopSpeaking()
+                            : speakText(lastAssistant.content, lastAssistant.id)
+                        }
+                        className="text-[11px] font-bold inline-flex items-center gap-1"
+                        style={{ color: palette.primary }}
+                      >
+                        {speakingId === lastAssistant.id ? (
+                          <>
+                            <Square className="w-3 h-3 fill-current" /> Stop
+                          </>
+                        ) : (
+                          <>
+                            <Volume2 className="w-3.5 h-3.5" /> Replay
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
                   <p className="text-[12.5px] leading-relaxed whitespace-pre-wrap" style={{ color: palette.textMuted }}>
                     {lastAssistant.content}
@@ -591,8 +809,8 @@ export function AskNovaSheet({ open, onClose, palette }: AskNovaSheetProps) {
                       Hi, I&apos;m Nova
                     </h3>
                     <p className="text-[12.5px] leading-relaxed" style={{ color: palette.textMuted }}>
-                      Ask me by typing or tapping the mic. I review your live positions, orders, alerts,
-                      AI decision traces, market events, and diagnostics.
+                      Ask by typing or tapping the mic. I review your live positions, orders, alerts,
+                      AI decision traces, market events, and diagnostics. You can minimize me while I think.
                     </p>
                   </div>
 
@@ -618,13 +836,15 @@ export function AskNovaSheet({ open, onClose, palette }: AskNovaSheetProps) {
                 messages.map((m) => {
                   const isUser = m.role === "user";
                   const isPlaying = speakingId === m.id;
+                  const isCopied = copiedId === m.id;
+                  const timeStr = formatTimeShort(m.created_at);
                   return (
                     <div
                       key={m.id}
                       className={`flex flex-col ${isUser ? "items-end" : "items-start"}`}
                     >
                       <div
-                        className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap break-words ${
+                        className={`max-w-[90%] rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap break-words ${
                           isUser ? "rounded-br-md" : "rounded-bl-md border"
                         }`}
                         style={
@@ -637,13 +857,16 @@ export function AskNovaSheet({ open, onClose, palette }: AskNovaSheetProps) {
                               }
                         }
                       >
-                        {m.content}
+                        {renderInlineMarkdown(m.content, isUser, palette)}
                       </div>
 
                       <div
-                        className="mt-1 px-1 flex flex-wrap items-center gap-1.5 text-[10px]"
+                        className={`mt-1 px-1 flex flex-wrap items-center gap-2 text-[10px] ${
+                          isUser ? "justify-end" : "justify-start"
+                        }`}
                         style={{ color: palette.textSubtle }}
                       >
+                        {timeStr && <span>{timeStr}</span>}
                         {m.input_mode === "voice" && (
                           <span className="inline-flex items-center gap-0.5 font-semibold">
                             <Mic className="w-2.5 h-2.5" /> voice
@@ -665,6 +888,38 @@ export function AskNovaSheet({ open, onClose, palette }: AskNovaSheetProps) {
                             ))}
                           </span>
                         )}
+
+                        {/* Copy button for BOTH request (user) and response (assistant) */}
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyMessage(m.id, m.content)}
+                          className="inline-flex items-center gap-0.5 font-bold hover:underline"
+                          style={{ color: isCopied ? palette.success : palette.textMuted }}
+                        >
+                          {isCopied ? (
+                            <>
+                              <Check className="w-2.5 h-2.5" /> Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-2.5 h-2.5" /> Copy
+                            </>
+                          )}
+                        </button>
+
+                        {/* Re-ask button on user requests */}
+                        {isUser && !sending && (
+                          <button
+                            type="button"
+                            onClick={() => void sendMessage(m.content, m.input_mode ?? "text")}
+                            className="inline-flex items-center gap-0.5 font-bold hover:underline"
+                            style={{ color: palette.textMuted }}
+                            title="Re-send this question"
+                          >
+                            <RotateCcw className="w-2.5 h-2.5" /> Re-ask
+                          </button>
+                        )}
+
                         {!isUser && (
                           <button
                             type="button"
@@ -702,8 +957,19 @@ export function AskNovaSheet({ open, onClose, palette }: AskNovaSheetProps) {
                       color: palette.textMuted,
                     }}
                   >
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" style={{ color: palette.primary }} />
-                    <span>Nova is checking your live tables &amp; logs...</span>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" style={{ color: palette.primary }} />
+                    <span>
+                      Nova is checking your live tables &amp; logs...{" "}
+                      <strong style={{ color: palette.text }}>{elapsedSec}s</strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onMinimize}
+                      className="ml-1 text-[11px] font-bold underline shrink-0"
+                      style={{ color: palette.primary }}
+                    >
+                      Minimize
+                    </button>
                   </div>
                 </div>
               )}

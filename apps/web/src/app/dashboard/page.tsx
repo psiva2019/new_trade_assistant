@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { CalendarClock, History, LayoutGrid, Loader2, Mic, Moon, Settings as SettingsIcon, Shield, Sparkles, Sun } from "lucide-react";
+import { AudioLines, CalendarClock, History, LayoutGrid, Loader2, Mic, Moon, Settings as SettingsIcon, Shield, Sparkles, Sun } from "lucide-react";
 import { apiGet, removeToken } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { useTheme } from "@/context/ThemeContext";
@@ -11,7 +11,7 @@ import { HistoryView } from "@/components/mobile/HistoryView";
 import { EventsView } from "@/components/mobile/EventsView";
 import { AgentsView } from "@/components/mobile/AgentsView";
 import { SettingsView } from "@/components/mobile/SettingsView";
-import { AskNovaSheet } from "@/components/mobile/AskNovaSheet";
+import { AskNovaSheet, type NovaBackgroundStatus } from "@/components/mobile/AskNovaSheet";
 import {
   ACTIVE_RUN_TTL_MS,
   type ActiveRun,
@@ -44,6 +44,14 @@ export default function DashboardPage() {
   const [hasActiveEvent, setHasActiveEvent] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
   const [novaOpen, setNovaOpen] = useState(false);
+  const [novaMinimized, setNovaMinimized] = useState(false);
+  const [novaStatus, setNovaStatus] = useState<NovaBackgroundStatus>({
+    sending: false,
+    listening: false,
+    speaking: false,
+    hasUnread: false,
+    elapsedSec: 0,
+  });
   const [decisions, setDecisions] = useState<Decision[]>([]);
   const [positions, setPositions] = useState<Position[]>([]);
   const [reports, setReports] = useState<Report[]>([]);
@@ -361,25 +369,61 @@ export default function DashboardPage() {
           </div>
         </nav>
 
-        {/* Floating "Ask Nova" Chat & Voice Launcher */}
-        {!novaOpen && (
+        {/* Floating "Ask Nova" Chat & Voice Launcher (shows live background state when minimized) */}
+        {(!novaOpen || novaMinimized) && (
           <div className="fixed bottom-[calc(4.35rem+env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 w-full max-w-[540px] pointer-events-none z-30 flex justify-end px-3.5">
             <button
               type="button"
-              onClick={() => setNovaOpen(true)}
+              onClick={() => {
+                setNovaOpen(true);
+                setNovaMinimized(false);
+              }}
               aria-label="Ask Nova"
-              className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12px] font-extrabold text-white shadow-lg transition active:scale-95 border border-white/20"
+              className={`pointer-events-auto relative inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12px] font-extrabold text-white shadow-lg transition active:scale-95 border border-white/25 ${
+                novaStatus.sending || novaStatus.speaking ? "animate-pulse" : ""
+              }`}
               style={{
-                background: "linear-gradient(135deg, #2563eb 0%, #7c3aed 100%)",
+                background: novaStatus.sending
+                  ? "linear-gradient(135deg, #d97706 0%, #7c3aed 100%)"
+                  : novaStatus.hasUnread
+                    ? "linear-gradient(135deg, #059669 0%, #2563eb 100%)"
+                    : "linear-gradient(135deg, #2563eb 0%, #7c3aed 100%)",
               }}
             >
-              <Mic className="w-3.5 h-3.5" />
-              <span>Ask Nova</span>
+              {novaStatus.sending ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : novaStatus.speaking ? (
+                <AudioLines className="w-3.5 h-3.5" />
+              ) : (
+                <Mic className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {novaStatus.sending
+                  ? `Nova thinking... ${novaStatus.elapsedSec}s`
+                  : novaStatus.speaking
+                    ? "Nova speaking..."
+                    : novaStatus.hasUnread
+                      ? "Nova replied"
+                      : "Ask Nova"}
+              </span>
+              {novaStatus.hasUnread && !novaStatus.sending && (
+                <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-300 ring-2 ring-slate-900" />
+              )}
             </button>
           </div>
         )}
 
-        <AskNovaSheet open={novaOpen} onClose={() => setNovaOpen(false)} palette={palette} />
+        <AskNovaSheet
+          open={novaOpen}
+          minimized={novaMinimized}
+          onMinimize={() => setNovaMinimized(true)}
+          onClose={() => {
+            setNovaOpen(false);
+            setNovaMinimized(false);
+          }}
+          onStatusChange={setNovaStatus}
+          palette={palette}
+        />
       </div>
     </div>
   );
