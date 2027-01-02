@@ -22,6 +22,7 @@ import {
 import { apiGet } from "@/lib/api";
 import type { Palette } from "@/lib/theme";
 import { FoldableCard } from "./FoldableCard";
+import type { BinancePnl, Position } from "./types";
 
 interface MarketCoin {
   id: string;
@@ -95,10 +96,22 @@ function fmtCandleLabel(ts: number, tf: Timeframe): string {
 interface HomeViewProps {
   palette: Palette;
   testnet: boolean;
+  positions?: Position[];
+  livePnl?: BinancePnl | null;
+  maxOpenPositions?: number | null;
+  onOpenTrades?: () => void;
   onAskNova?: (prompt: string) => void;
 }
 
-export function HomeView({ palette, testnet, onAskNova }: HomeViewProps) {
+export function HomeView({
+  palette,
+  testnet,
+  positions = [],
+  livePnl = null,
+  maxOpenPositions = null,
+  onOpenTrades,
+  onAskNova,
+}: HomeViewProps) {
   const [selectedCoin, setSelectedCoin] = useState("BTC");
   const [timeframe, setTimeframe] = useState<Timeframe>("1h");
   const [candles, setCandles] = useState<CandlePoint[]>([]);
@@ -250,8 +263,150 @@ export function HomeView({ palette, testnet, onAskNova }: HomeViewProps) {
 
   const countdownLabel = `${Math.floor(countdownSec / 60)}:${String(countdownSec % 60).padStart(2, "0")}`;
 
+  const activePositions = useMemo(
+    () => positions.filter((p) => p.status === "open" || p.status === "pending"),
+    [positions]
+  );
+  const openCount = activePositions.filter((p) => p.status === "open").length;
+  const pendingCount = activePositions.filter((p) => p.status === "pending").length;
+  const spotCount = activePositions.filter((p) => (p.market ?? "SPOT") === "SPOT").length;
+  const futuresCount = activePositions.filter((p) => p.market === "FUTURES").length;
+  const openUpnl = typeof livePnl?.unrealizedPnl === "number" ? livePnl.unrealizedPnl : null;
+  const realized24h = typeof livePnl?.realized?.today24h === "number" ? livePnl.realized.today24h : null;
+  const realized7d = typeof livePnl?.realized?.days7 === "number" ? livePnl.realized.days7 : null;
+  const fmtSignedUsd = (v: number | null) =>
+    v === null || !Number.isFinite(v) ? "—" : `${v >= 0 ? "+" : "-"}$${Math.abs(v).toFixed(2)}`;
+
   return (
     <div className="p-3.5 space-y-3">
+      {/* Card 0: Positions & PnL Summary */}
+      <FoldableCard
+        title="Positions & PnL"
+        summary={`${activePositions.length} active (${spotCount} Spot · ${futuresCount} Futures) · uPnL ${fmtSignedUsd(openUpnl)}`}
+        info="Quick snapshot of total active entries (open + pending LIMIT), Spot vs Futures count, live open unrealized PnL (uPnL), and 24h/7d realized PnL."
+        defaultOpen
+        palette={palette}
+        rightSlot={
+          onOpenTrades ? (
+            <button
+              type="button"
+              onClick={onOpenTrades}
+              className="rounded-full border px-2.5 py-1 text-[10px] font-bold transition active:scale-95"
+              style={{
+                backgroundColor: palette.surfaceAccent,
+                borderColor: palette.primary,
+                color: palette.primary,
+              }}
+            >
+              Open Trades
+            </button>
+          ) : undefined
+        }
+      >
+        <div className="grid grid-cols-2 gap-2">
+          <div
+            className="rounded-xl border p-2.5 min-w-0"
+            style={{ backgroundColor: palette.surfaceAlt, borderColor: palette.border }}
+          >
+            <div className="text-[9.5px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
+              Total Positions
+            </div>
+            <div className="text-[18px] font-extrabold font-mono leading-tight mt-0.5" style={{ color: palette.text }}>
+              {activePositions.length}
+              {maxOpenPositions ? (
+                <span className="text-[11px] font-semibold ml-1" style={{ color: palette.textSubtle }}>
+                  / {maxOpenPositions}
+                </span>
+              ) : null}
+            </div>
+            <div className="text-[10px] mt-0.5" style={{ color: palette.textMuted }}>
+              {openCount} open · {pendingCount} pending
+            </div>
+          </div>
+
+          <div
+            className="rounded-xl border p-2.5 min-w-0"
+            style={{ backgroundColor: palette.surfaceAlt, borderColor: palette.border }}
+          >
+            <div className="text-[9.5px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
+              Spot Entries
+            </div>
+            <div className="text-[18px] font-extrabold font-mono leading-tight mt-0.5" style={{ color: palette.text }}>
+              {spotCount}
+            </div>
+            <div className="text-[10px] mt-0.5" style={{ color: palette.textMuted }}>
+              {futuresCount} Futures active
+            </div>
+          </div>
+
+          <div
+            className="rounded-xl border p-2.5 min-w-0"
+            style={{
+              backgroundColor:
+                openUpnl === null
+                  ? palette.surfaceAlt
+                  : openUpnl >= 0
+                    ? palette.successBg
+                    : palette.dangerBg,
+              borderColor: palette.border,
+            }}
+          >
+            <div className="text-[9.5px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
+              Open uPnL
+            </div>
+            <div
+              className="text-[16px] font-extrabold font-mono leading-tight mt-0.5 truncate"
+              style={{
+                color:
+                  openUpnl === null
+                    ? palette.text
+                    : openUpnl >= 0
+                      ? palette.success
+                      : palette.danger,
+              }}
+            >
+              {fmtSignedUsd(openUpnl)}
+            </div>
+            <div className="text-[10px] mt-0.5" style={{ color: palette.textMuted }}>
+              Live unrealized
+            </div>
+          </div>
+
+          <div
+            className="rounded-xl border p-2.5 min-w-0"
+            style={{
+              backgroundColor:
+                realized24h === null
+                  ? palette.surfaceAlt
+                  : realized24h >= 0
+                    ? palette.successBg
+                    : palette.dangerBg,
+              borderColor: palette.border,
+            }}
+          >
+            <div className="text-[9.5px] font-bold uppercase tracking-wider" style={{ color: palette.textSubtle }}>
+              24h Realized PnL
+            </div>
+            <div
+              className="text-[16px] font-extrabold font-mono leading-tight mt-0.5 truncate"
+              style={{
+                color:
+                  realized24h === null
+                    ? palette.text
+                    : realized24h >= 0
+                      ? palette.success
+                      : palette.danger,
+              }}
+            >
+              {fmtSignedUsd(realized24h)}
+            </div>
+            <div className="text-[10px] mt-0.5" style={{ color: palette.textMuted }}>
+              7d: {fmtSignedUsd(realized7d)}
+            </div>
+          </div>
+        </div>
+      </FoldableCard>
+
       {/* Card 1: Selected Coin Chart (with Dropdown) */}
       <FoldableCard
         title="Coin Chart"

@@ -272,6 +272,10 @@ export default function DashboardPage() {
             <HomeView
               palette={palette}
               testnet={balances?.testnet !== false}
+              positions={positions}
+              livePnl={livePnl}
+              maxOpenPositions={autoPickStatus?.maxOpenPositions ?? null}
+              onOpenTrades={() => setActiveTab("dashboard")}
               onAskNova={() => {
                 setNovaOpen(true);
                 setNovaMinimized(false);
