@@ -189,7 +189,7 @@ async function buildChatSnapshot(
         snapshot.decisions = (await query(
           `SELECT run_id, symbol, agent, side, confidence, executed, model, total_tokens, cost_usd, latency_ms,
                   LEFT(reasoning, 400) AS reasoning,
-                  LEFT(prompt, 500) AS prompt_excerpt,
+                  LEFT(prompt, 1200) AS prompt_excerpt,
                   created_at
            FROM decision_traces
            WHERE user_id = $1

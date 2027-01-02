@@ -5,6 +5,7 @@ import { aiPickCoin, CoinPick } from "../ai";
 import { enqueueAnalysis, getWorkerConnection } from "../../bull/queues";
 import { getRecentSlLessons, hasRecentSymbolSlCooldown } from "../learnings";
 import { checkAndEnforceDrawdownKill } from "../drawdown";
+import { buildScannerRulesPrompt, computeRangePositionPct } from "../prompts";
 
 interface ScannerJobData {
   userId: string;
@@ -22,6 +23,7 @@ interface CandidateMetric {
   changePct24h: number;
   quoteVolumeM: number;
   rangePct24h: number;
+  posInRangePct: number;
   hasOpenPosition: boolean;
 }
 
@@ -65,12 +67,14 @@ async function fetchCandidatesFromBinance(
       continue;
     }
     const rangePct24h = low > 0 ? ((high - low) / low) * 100 : 0;
+    const posInRangePct = computeRangePositionPct(price, low, high);
     filtered.push({
       symbol,
       price,
       changePct24h: Number.isFinite(changePct24h) ? changePct24h : 0,
       quoteVolumeM: quoteVolume / 1_000_000,
       rangePct24h: Number.isFinite(rangePct24h) ? rangePct24h : 0,
+      posInRangePct,
       hasOpenPosition: openSymbols.has(symbol),
     });
   }
@@ -208,7 +212,7 @@ async function runScanner(job: Job<ScannerJobData>) {
     const table = pool
       .map(
         (c) =>
-          `${c.symbol}: price=${c.price}, 24h=${c.changePct24h >= 0 ? "+" : ""}${c.changePct24h.toFixed(2)}%, vol=$${c.quoteVolumeM.toFixed(1)}M, range=${c.rangePct24h.toFixed(2)}%`
+          `${c.symbol}: price=${c.price}, 24h=${c.changePct24h >= 0 ? "+" : ""}${c.changePct24h.toFixed(2)}%, vol=$${c.quoteVolumeM.toFixed(1)}M, range=${c.rangePct24h.toFixed(2)}%, posInRange=${c.posInRangePct.toFixed(0)}%`
       )
       .join("\n");
     const prompt = [
@@ -220,7 +224,7 @@ async function runScanner(job: Job<ScannerJobData>) {
       excludedCooldown.length > 0
         ? `Recently scanned in last ${COOLDOWN_MINUTES}m (${rotatedFromCooldown ? "prioritize least-recently scanned" : "already excluded"}): ${excludedCooldown.join(", ")}.`
         : "",
-      `Prefer strong liquidity, clear momentum or meaningful volatility range, and avoid chasing extreme vertical spikes. Mention why this coin beats the alternatives.`,
+      buildScannerRulesPrompt(binanceMode ?? ctx.binanceMode),
       `Reply with JSON only.`,
     ]
       .filter(Boolean)

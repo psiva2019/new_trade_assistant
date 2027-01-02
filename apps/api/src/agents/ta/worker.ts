@@ -6,6 +6,7 @@ import { aiVote, hold, AgentVote } from "../ai";
 import { getWorkerConnection } from "../../bull/queues";
 import { computeSupportResistance } from "../sr";
 import { formatLossLessonsPrompt, getRecentSlLessons } from "../learnings";
+import { buildTaRulesPrompt, computeTrendSummary } from "../prompts";
 
 interface TaJobData {
   userId: string;
@@ -73,10 +74,13 @@ async function runTa(job: Job<TaJobData>): Promise<TaResult> {
       const resList = sr.resistances.map((z) => `${z.price.toFixed(4)}(x${z.touches})`).join(", ") || "none";
       const slLessons = await getRecentSlLessons(userId);
       const lessonsBlock = formatLossLessonsPrompt(slLessons, symbol);
+      const trend10 = computeTrendSummary(closes, 10);
+      const trendLabel = `${trend10.changePct >= 0 ? "+" : ""}${trend10.changePct.toFixed(2)}% (${trend10.label}) over last ${trend10.barsUsed} bars`;
 
       const prompt = [
         `Technical analysis request for ${symbol} on ${interval} candles.`,
         `Last price: ${price}`,
+        `10-bar trend: ${trendLabel}`,
         `ATR(14): ${fmt(sr.atr)} (${sr.atrPct.toFixed(2)}%)`,
         `Support zones: ${supList}`,
         `Resistance zones: ${resList}`,
@@ -88,7 +92,7 @@ async function runTa(job: Job<TaJobData>): Promise<TaResult> {
         `Last 5 volumes: ${recentVolumes}`,
         `High(highs last 20): ${fmt(Math.max(...highs.slice(-20)))} Low(lows last 20): ${fmt(Math.min(...lows.slice(-20)))}`,
         lessonsBlock,
-        `Consider current support/resistance proximity carefully: avoid BUY directly into strong resistance or SELL directly into strong support. Give a BUY/SELL/HOLD vote with confidence 0-1 and concise reasoning.`,
+        buildTaRulesPrompt(ctx.binanceMode),
       ]
         .filter(Boolean)
         .join("\n");

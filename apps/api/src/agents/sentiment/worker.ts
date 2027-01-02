@@ -3,6 +3,7 @@ import { query } from "../../db/client";
 import { loadAgentContext } from "../context";
 import { aiVote, hold, AgentVote } from "../ai";
 import { getWorkerConnection } from "../../bull/queues";
+import { buildSentimentRulesPrompt } from "../prompts";
 
 interface SentimentJobData {
   userId: string;
@@ -126,10 +127,7 @@ async function runSentiment(job: Job<SentimentJobData>): Promise<SentimentResult
         promptParts.push("Latest news: unavailable.");
       }
 
-      promptParts.push(
-        `Interpret the Fear & Greed index and news headlines as a short-term sentiment signal for ${symbol}. Extreme fear can mean capitulation/buy zone, extreme greed can mean overextension; moderate readings are neutral. Positive news can be bullish, negative news can be bearish.`,
-        `Give a BUY/SELL/HOLD vote with confidence 0-1 and concise reasoning.`
-      );
+      promptParts.push(buildSentimentRulesPrompt(ctx.binanceMode));
 
       const prompt = promptParts.join("\n");
       vote = await aiVote(ai, prompt, {

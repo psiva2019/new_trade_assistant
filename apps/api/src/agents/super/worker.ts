@@ -9,6 +9,7 @@ import {
   getRecentSlLessons,
   hasRecentSymbolSlCooldown,
 } from "../learnings";
+import { buildSuperRulesPrompt } from "../prompts";
 
 const MIN_CONFIDENCE = 0.6;
 const MIN_COOLDOWN_CONFIDENCE = 0.72;
@@ -225,13 +226,13 @@ async function runSuper(job: Job<SuperJobData>): Promise<SuperResult> {
   if (!ta && !sentiment) {
     vote = hold("No agent inputs available — HOLD");
   } else {
+    const effectiveMode = binanceMode ?? ctx.binanceMode;
     const prompt = [
       `Final trading decision for ${symbol}.`,
       `TA agent: side=${ta?.side ?? "N/A"}, confidence=${ta?.confidence ?? 0}, reasoning=${ta?.reasoning ?? "N/A"}`,
       `Sentiment agent: side=${sentiment?.side ?? "N/A"}, confidence=${sentiment?.confidence ?? 0}, reasoning=${sentiment?.reasoning ?? "N/A"}`,
       lessonsBlock,
-      `Synthesize both signals. Choose BUY or SELL only when you are confident (>= ${requiredConf.toFixed(2)}); otherwise HOLD.`,
-      `Reply with JSON only.`,
+      buildSuperRulesPrompt(effectiveMode, requiredConf, onSlCooldown),
     ]
       .filter(Boolean)
       .join("\n");

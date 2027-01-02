@@ -360,7 +360,7 @@ const CoinPickSchema = z.object({
 });
 
 const SCANNER_SYSTEM_PROMPT =
-  'You are a crypto market coin selector. Pick the single best USDT trading pair from the provided candidates for short-term analysis based on liquidity, momentum, and volatility. Reply ONLY with JSON: {"symbol":"BTCUSDT","confidence":0..1,"reasoning":"short explanation"}.';
+  'You are a crypto market coin selector. Pick the single best USDT trading pair from the provided candidates for short-term analysis based on liquidity, clean room to move inside its 24h range (avoid exhausted spikes or vertical dumps), and trading mode. Reply ONLY with JSON: {"symbol":"BTCUSDT","confidence":0..1,"reasoning":"short explanation"}.';
 
 /**
  * Ask the configured LLM to choose the best candidate USDT pair.
