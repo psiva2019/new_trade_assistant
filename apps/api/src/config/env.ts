@@ -29,6 +29,7 @@ const envSchema = z.object({
   AI_API_KEY: z.string().optional(),
   AI_TEMPERATURE: z.string().default("0.7"),
   CORS_ORIGINS: z.string().optional(),
+  ADMIN_EMAILS: z.string().optional(),
 });
 
 export const env = envSchema.parse(process.env);

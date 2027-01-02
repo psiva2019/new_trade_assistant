@@ -12,6 +12,7 @@ export const users = pgTable("users", {
   googleSub: text("google_sub").notNull().unique(),
   email: text("email").notNull(),
   name: text("name"),
+  role: text("role").notNull().default("user"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });

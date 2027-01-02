@@ -19,9 +19,15 @@ async function main() {
         google_sub TEXT NOT NULL UNIQUE,
         email TEXT NOT NULL,
         name TEXT,
+        role VARCHAR(16) NOT NULL DEFAULT 'user',
         created_at TIMESTAMP DEFAULT NOW(),
         updated_at TIMESTAMP DEFAULT NOW()
       );
+    `);
+
+    await client.query(`
+      ALTER TABLE users
+      ADD COLUMN IF NOT EXISTS role VARCHAR(16) NOT NULL DEFAULT 'user';
     `);
 
     await client.query(`

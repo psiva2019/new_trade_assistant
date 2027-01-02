@@ -8,6 +8,7 @@ import { binanceRoutes } from "./modules/binance/routes";
 import { agentRoutes } from "./modules/agents/routes";
 import { marketRoutes } from "./modules/market/routes";
 import { eventsRoutes } from "./modules/events/routes";
+import { adminRoutes } from "./modules/admin/routes";
 import { redisHealth } from "./bull/queues";
 import { dbHealth } from "./db/client";
 
@@ -64,6 +65,8 @@ const start = async () => {
   marketRoutes(app, "/api");
   console.log("[boot] registering events routes...");
   eventsRoutes(app, "/api");
+  console.log("[boot] registering admin routes...");
+  adminRoutes(app, "/api");
   console.log("[boot] listening on port", env.PORT);
   await app.listen({ port: parseInt(env.PORT), host: "0.0.0.0" });
   app.log.info(`API listening on port ${env.PORT}`);

@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CalendarClock, History, LayoutGrid, Loader2, Moon, Settings as SettingsIcon, Sparkles, Sun } from "lucide-react";
+import Link from "next/link";
+import { CalendarClock, History, LayoutGrid, Loader2, Moon, Settings as SettingsIcon, Shield, Sparkles, Sun } from "lucide-react";
 import { apiGet, removeToken } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { useTheme } from "@/context/ThemeContext";
@@ -40,6 +41,7 @@ export default function DashboardPage() {
   const { theme, isDark, palette, toggleTheme } = useTheme();
   const [activeTab, setActiveTab] = useState<Tab>("dashboard");
   const [hasActiveEvent, setHasActiveEvent] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
   const [decisions, setDecisions] = useState<Decision[]>([]);
   const [positions, setPositions] = useState<Position[]>([]);
   const [reports, setReports] = useState<Report[]>([]);
@@ -113,6 +115,9 @@ export default function DashboardPage() {
       return;
     }
     void load();
+    apiGet("/api/admin/me")
+      .then((res: any) => setIsAdmin(Boolean(res?.isAdmin)))
+      .catch(() => setIsAdmin(false));
   }, [authLoading, user, load]);
 
   const decisionRuns = useMemo(
@@ -193,20 +198,36 @@ export default function DashboardPage() {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={toggleTheme}
-            aria-label={isDark ? "Switch to light theme" : "Switch to black theme"}
-            className="shrink-0 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[12px] font-bold transition active:scale-95"
-            style={{
-              backgroundColor: palette.surfaceAlt,
-              borderColor: palette.border,
-              color: palette.text,
-            }}
-          >
-            {isDark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
-            <span>{isDark ? "Light" : "Black"}</span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {isAdmin && (
+              <Link
+                href="/admin"
+                className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1.5 text-[11px] font-bold transition active:scale-95"
+                style={{
+                  backgroundColor: palette.surfaceAccent,
+                  borderColor: palette.primary,
+                  color: palette.primary,
+                }}
+              >
+                <Shield className="w-3.5 h-3.5" />
+                <span>Admin</span>
+              </Link>
+            )}
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={isDark ? "Switch to light theme" : "Switch to black theme"}
+              className="shrink-0 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[12px] font-bold transition active:scale-95"
+              style={{
+                backgroundColor: palette.surfaceAlt,
+                borderColor: palette.border,
+                color: palette.text,
+              }}
+            >
+              {isDark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
+              <span>{isDark ? "Light" : "Black"}</span>
+            </button>
+          </div>
         </header>
 
         {/* Scrollable Screen Body */}
