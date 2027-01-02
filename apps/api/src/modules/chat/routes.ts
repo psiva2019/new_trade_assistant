@@ -16,9 +16,11 @@ import {
   buildLocalFallbackReply,
   buildNovaSystemPrompt,
   detectChatScopes,
+  extractPriceSymbolsFromQuestion,
   formatSnapshotForPrompt,
   type ChatScope,
   type ChatSnapshot,
+  type LivePriceQuote,
 } from "./chat-core";
 
 const MessageBodySchema = z.object({
@@ -96,11 +98,67 @@ function sanitizeSettingsRow(s: any | null): Record<string, unknown> | null {
   };
 }
 
+async function fetchLiveBinanceQuotes(
+  symbols: string[],
+  testnet: boolean
+): Promise<LivePriceQuote[]> {
+  const unique = Array.from(
+    new Set(symbols.map((s) => s.trim().toUpperCase()).filter((s) => /^[A-Z0-9]{4,16}$/.test(s)))
+  ).slice(0, 10);
+  if (unique.length === 0) return [];
+
+  const primaryBase = testnet ? env.BINANCE_TESTNET_REST_URL : env.BINANCE_REST_URL;
+  const primarySource: LivePriceQuote["source"] = testnet ? "binance-testnet" : "binance-mainnet";
+  const fallbackBase = env.BINANCE_REST_URL;
+
+  const fetchOne = async (
+    base: string,
+    source: LivePriceQuote["source"],
+    sym: string
+  ): Promise<LivePriceQuote | null> => {
+    try {
+      const url = `${base.replace(/\/+$/, "")}/api/v3/ticker/24hr?symbol=${encodeURIComponent(sym)}`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(4500) });
+      if (!res.ok) return null;
+      const d = (await res.json()) as any;
+      const price = Number(d?.lastPrice);
+      if (!Number.isFinite(price) || price <= 0) return null;
+      const chg = Number(d?.priceChangePercent);
+      const hi = Number(d?.highPrice);
+      const lo = Number(d?.lowPrice);
+      return {
+        symbol: sym,
+        price,
+        ...(Number.isFinite(chg) ? { changePct24h: Math.round(chg * 100) / 100 } : {}),
+        ...(Number.isFinite(hi) && hi > 0 ? { high24h: hi } : {}),
+        ...(Number.isFinite(lo) && lo > 0 ? { low24h: lo } : {}),
+        source,
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  const results = await Promise.all(
+    unique.map(async (sym) => {
+      const first = await fetchOne(primaryBase, primarySource, sym);
+      if (first) return first;
+      if (testnet && fallbackBase !== primaryBase) {
+        return fetchOne(fallbackBase, "binance-mainnet", sym);
+      }
+      return null;
+    })
+  );
+
+  return results.filter((q): q is LivePriceQuote => q !== null);
+}
+
 async function buildChatSnapshot(
   userId: string,
   userEmail: string,
   isAdmin: boolean,
-  scopes: ChatScope[]
+  scopes: ChatScope[],
+  requestedSymbols: string[] = []
 ): Promise<{ snapshot: ChatSnapshot; settingsRow: any | null }> {
   const scopeSet = new Set(scopes);
   const settingsRows = (await query("SELECT * FROM user_settings WHERE user_id = $1 LIMIT 1", [
@@ -433,7 +491,8 @@ export function chatRoutes(app: FastifyInstance, prefix = "") {
         userId,
         access.email,
         access.isAdmin,
-        scopes
+        scopes,
+        extractPriceSymbolsFromQuestion(message)
       );
 
       // Persist user message immediately

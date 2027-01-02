@@ -4,6 +4,7 @@ export const ASSISTANT_TITLE = "Ask Nova";
 export type ChatScope =
   | "settings"
   | "positions"
+  | "prices"
   | "orders"
   | "decisions"
   | "notifications"
@@ -13,13 +14,71 @@ export type ChatScope =
   | "queues";
 
 export const ALL_QUICK_PROMPTS = [
+  "What is the current price of BTC and ETH?",
   "Why no entries in the last 10 hours?",
   "Show my open and pending positions",
   "Summarize my recent PnL and closed trades",
   "Any recent alerts, errors, or SL hits?",
   "What did the AI agents decide recently?",
-  "Are any market events pausing trading?",
 ];
+
+const COIN_NAME_MAP: Record<string, string> = {
+  bitcoin: "BTCUSDT",
+  btc: "BTCUSDT",
+  ethereum: "ETHUSDT",
+  eth: "ETHUSDT",
+  ether: "ETHUSDT",
+  solana: "SOLUSDT",
+  sol: "SOLUSDT",
+  bnb: "BNBUSDT",
+  binancecoin: "BNBUSDT",
+  ripple: "XRPUSDT",
+  xrp: "XRPUSDT",
+  cardano: "ADAUSDT",
+  ada: "ADAUSDT",
+  dogecoin: "DOGEUSDT",
+  doge: "DOGEUSDT",
+  chainlink: "LINKUSDT",
+  link: "LINKUSDT",
+  avalanche: "AVAXUSDT",
+  avax: "AVAXUSDT",
+  litecoin: "LTCUSDT",
+  ltc: "LTCUSDT",
+  near: "NEARUSDT",
+  zcash: "ZECUSDT",
+  zec: "ZECUSDT",
+  sui: "SUIUSDT",
+  pepe: "PEPEUSDT",
+  uni: "UNIUSDT",
+  uniswap: "UNIUSDT",
+  atom: "ATOMUSDT",
+  trx: "TRXUSDT",
+  tron: "TRXUSDT",
+  ton: "TONUSDT",
+  dot: "DOTUSDT",
+  polkadot: "DOTUSDT",
+};
+
+/**
+ * Extract USDT trading pairs mentioned in a natural-language chat question.
+ */
+export function extractPriceSymbolsFromQuestion(question: string): string[] {
+  const found = new Set<string>();
+  const upper = question.toUpperCase();
+
+  // Explicit pairs like BTCUSDT, NEARUSDT
+  const pairMatches = upper.match(/\b[A-Z0-9]{2,10}USDT\b/g) ?? [];
+  for (const p of pairMatches) found.add(p);
+
+  // Known coin names/tickers
+  const tokens = question.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  for (const t of tokens) {
+    const mapped = COIN_NAME_MAP[t];
+    if (mapped) found.add(mapped);
+  }
+
+  return Array.from(found).slice(0, 8);
+}
 
 /**
  * Determine which DB tables / diagnostic snapshots are most relevant to the user's question.
@@ -28,6 +87,15 @@ export const ALL_QUICK_PROMPTS = [
 export function detectChatScopes(question: string, isAdmin = false): ChatScope[] {
   const q = question.toLowerCase();
   const scopes = new Set<ChatScope>(["settings", "positions"]);
+
+  if (
+    /\b(price|prices|ticker|quote|current|worth|rate|trading at|how much|live|mark|btc|bitcoin|eth|ethereum|sol|solana|bnb|xrp|doge|ada|near|zec|avax|link|pnl|unrealized|position|open)\b/.test(
+      q
+    ) ||
+    extractPriceSymbolsFromQuestion(question).length > 0
+  ) {
+    scopes.add("prices");
+  }
 
   if (/\b(no entr|why|stop|pause|block|not trad|stuck|reason|diagnos|miss|skip|10\s*h|12\s*h|today|hour|idle)\b/.test(q)) {
     scopes.add("diagnosis");
@@ -70,9 +138,19 @@ export function detectChatScopes(question: string, isAdmin = false): ChatScope[]
     scopes.add("decisions");
     scopes.add("notifications");
     scopes.add("events");
+    scopes.add("prices");
   }
 
   return Array.from(scopes);
+}
+
+export interface LivePriceQuote {
+  symbol: string;
+  price: number;
+  changePct24h?: number;
+  high24h?: number;
+  low24h?: number;
+  source: "binance-mainnet" | "binance-testnet";
 }
 
 export interface ChatSnapshot {
@@ -81,6 +159,10 @@ export interface ChatSnapshot {
   isAdmin?: boolean;
   scopes: ChatScope[];
   settings?: Record<string, unknown> | null;
+  prices?: {
+    fetchedAt: string;
+    quotes: LivePriceQuote[];
+  };
   diagnosis?: {
     verdict: string;
     blockers: { code: string; severity: string; title: string; detail: string }[];
@@ -170,6 +252,17 @@ export function buildLocalFallbackReply(
 ): string {
   const lines: string[] = [];
   const q = question.toLowerCase();
+
+  if (snapshot.prices && snapshot.prices.quotes.length > 0 && /\b(price|ticker|quote|current|worth|rate|trading at|how much|live|btc|eth|sol|bnb|xrp|doge|near)\b/.test(q)) {
+    const formatted = snapshot.prices.quotes
+      .slice(0, 5)
+      .map((qt) => {
+        const chg = typeof qt.changePct24h === "number" ? ` (${qt.changePct24h >= 0 ? "+" : ""}${qt.changePct24h.toFixed(2)}% 24h)` : "";
+        return `${qt.symbol}: $${qt.price}${chg}`;
+      })
+      .join(voiceReply ? ", " : "\n- ");
+    lines.push(voiceReply ? `Live prices: ${formatted}.` : `Live prices:\n- ${formatted}`);
+  }
 
   if (snapshot.diagnosis) {
     lines.push(`Diagnosis: ${snapshot.diagnosis.verdict}`);

@@ -6,6 +6,7 @@ import {
   buildLocalFallbackReply,
   buildNovaSystemPrompt,
   detectChatScopes,
+  extractPriceSymbolsFromQuestion,
   formatSnapshotForPrompt,
   stripMarkdownForSpeech,
   type ChatSnapshot,
@@ -39,6 +40,15 @@ test("detectChatScopes includes orders and reports when asked", () => {
   assert.ok(scopes.includes("orders"));
   assert.ok(scopes.includes("reports"));
   assert.ok(scopes.includes("positions"));
+});
+
+test("extractPriceSymbolsFromQuestion and prices scope handle natural coin queries", () => {
+  assert.deepEqual(
+    extractPriceSymbolsFromQuestion("What is the current price of BTC, ethereum, and NEARUSDT?"),
+    ["NEARUSDT", "BTCUSDT", "ETHUSDT"]
+  );
+  const scopes = detectChatScopes("So what is the current price of a BTC", false);
+  assert.ok(scopes.includes("prices"));
 });
 
 test("buildNovaSystemPrompt toggles voice reply instructions cleanly", () => {
