@@ -315,9 +315,19 @@ export async function placeFuturesProtection(params: {
       const oSide = String(o?.side ?? "").toUpperCase();
       if (oSide !== exitSide) continue;
       const id = o?.algoId ?? o?.orderId;
-      if (type === "STOP_MARKET" || type === "STOP") {
+      if (
+        type === "STOP_MARKET" ||
+        type === "STOP" ||
+        type === "STOP_LOSS" ||
+        type === "STOP_LOSS_LIMIT" ||
+        type === "TRAILING_STOP_MARKET"
+      ) {
         existingSlOrderId = id !== undefined ? String(id) : "existing";
-      } else if (type === "TAKE_PROFIT_MARKET" || type === "TAKE_PROFIT") {
+      } else if (
+        type === "TAKE_PROFIT_MARKET" ||
+        type === "TAKE_PROFIT" ||
+        type === "TAKE_PROFIT_LIMIT"
+      ) {
         existingTpOrderId = id !== undefined ? String(id) : "existing";
       }
     }

@@ -4,6 +4,7 @@ import { sendExpoPush } from "../lib/push";
 import { placeSpotProtection, placeFuturesProtection } from "./protection";
 import { checkAndEnforceDrawdownKill } from "./drawdown";
 import { detectExitReason } from "./close-detect";
+import { detectLiveFuturesFill } from "./pending-reconcile";
 
 const PENDING_TTL_MS = 4 * 60 * 60 * 1000; // Auto-cancel unfilled LIMIT entries after 4 hours
 const REPAIR_COOLDOWN_MS = 5 * 60 * 1000; // Retry missing SL/TP protection at most every 5 minutes
@@ -120,26 +121,61 @@ export async function monitorPositionsForUser(
         // --- A. Pending LIMIT entry order monitoring ---
         if (pos.status === "pending") {
           const orderId = pos.entry_order_id;
-          if (!orderId) continue;
+          let status = "NEW";
+          let executedQty = 0;
+          let avgFill = entryPrice;
+          let orderLookupError: string | null = null;
 
-          const liveOrder =
-            market === "SPOT"
-              ? await ctx.binance.spotGetOrder(symbol, orderId)
-              : await ctx.binance.futuresGetOrder(symbol, orderId);
+          if (orderId) {
+            try {
+              const liveOrder =
+                market === "SPOT"
+                  ? await ctx.binance.spotGetOrder(symbol, orderId)
+                  : await ctx.binance.futuresGetOrder(symbol, orderId);
 
-          const status = String(liveOrder?.status ?? "NEW").toUpperCase();
-          const executedQty = Number(liveOrder?.executedQty ?? 0);
-          const avgFill =
-            market === "SPOT"
-              ? executedQty > 0 && Number(liveOrder?.cummulativeQuoteQty ?? 0) > 0
-                ? Number(liveOrder.cummulativeQuoteQty) / executedQty
-                : entryPrice
-              : Number(liveOrder?.avgPrice ?? 0) > 0
-                ? Number(liveOrder.avgPrice)
-                : entryPrice;
+              status = String(liveOrder?.status ?? "NEW").toUpperCase();
+              executedQty = Number(liveOrder?.executedQty ?? 0);
+              avgFill =
+                market === "SPOT"
+                  ? executedQty > 0 && Number(liveOrder?.cummulativeQuoteQty ?? 0) > 0
+                    ? Number(liveOrder.cummulativeQuoteQty) / executedQty
+                    : entryPrice
+                  : Number(liveOrder?.avgPrice ?? 0) > 0
+                    ? Number(liveOrder.avgPrice)
+                    : entryPrice;
+            } catch (err: any) {
+              orderLookupError = String(err?.message ?? err);
+              console.warn(`[monitor] ${market} getOrder failed for ${symbol} (${orderId}): ${orderLookupError}`);
+            }
+          }
+
+          // Cross-check live Futures positionRisk whenever getOrder fails or still reports NEW / PARTIALLY_FILLED.
+          // Fixes cases where Binance filled the LIMIT entry but getOrder lagged, timed out, or returned -2013.
+          let reconciledFromRisk = false;
+          if (
+            market === "FUTURES" &&
+            status !== "FILLED" &&
+            (orderLookupError !== null || status === "NEW" || status === "PARTIALLY_FILLED" || !orderId)
+          ) {
+            try {
+              const risks = await ctx.binance.futuresPositionRisk(symbol);
+              const rec = detectLiveFuturesFill(risks, symbol, side, quantity, entryPrice);
+              if (rec.filled) {
+                status = "FILLED";
+                executedQty = rec.filledQty;
+                avgFill = rec.entryPrice;
+                reconciledFromRisk = true;
+                console.log(
+                  `[monitor] reconciled pending FUTURES ${side} ${symbol} via positionRisk: qty=${rec.filledQty} entry=${rec.entryPrice}`
+                );
+              }
+            } catch (riskErr: any) {
+              console.warn(`[monitor] futuresPositionRisk reconcile failed for ${symbol}: ${riskErr?.message ?? riskErr}`);
+            }
+          }
 
           const ageMs = Date.now() - new Date(pos.opened_at).getTime();
-          const isStale = status === "NEW" && ageMs >= PENDING_TTL_MS;
+          const isStale = !reconciledFromRisk && status === "NEW" && ageMs >= PENDING_TTL_MS && orderId && !orderLookupError;
 
           if (isStale) {
             if (market === "SPOT") {
